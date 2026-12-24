@@ -3,9 +3,20 @@ from fastapi.testclient import TestClient
 from app.main import create_app
 
 
-def test_health():
+def test_health(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.delenv("ROUTING_VERSION", raising=False)
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    local = Mock()
+    monkeypatch.setattr("app.local_models.LocalModels", local)
     with TestClient(create_app()) as client:
-        assert client.get("/health").json() == {"status": "ok"}
+        response = client.get("/health")
+        assert response.json() == {"status": "ok"}
+        assert response.headers["X-Helpdesk-Routing"] == "c"
+        assert response.headers["X-Helpdesk-Model"] == "qwen3:4b"
+        local.assert_called_once()
+        local.return_value.plan.assert_not_called()
 
 
 def test_gemini_requires_key():
