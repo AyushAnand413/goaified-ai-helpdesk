@@ -49,3 +49,23 @@ def test_atomic_import(isolated_db, tmp_path):
 def test_search():
     hits = search("What happens to unused vacation days next year?")
     assert "leave-2" in [p.section_id for p in hits]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "question, source",
+    [
+        ("How do I get a copy of my payslip?", "payroll-1"),
+        ("I need a temporary badge after losing mine", "facilities-1"),
+        ("How do I cancel a stuck print job?", "printing-2"),
+        ("Where can I get my course completion certificate?", "training-2"),
+        ("How can I restore a previous version of a document?", "storage-3"),
+    ],
+)
+async def test_expanded_handbook(question, source):
+    from unittest.mock import Mock
+
+    from app.graph import Dependencies, candidates_for
+
+    sections = await candidates_for(Dependencies(Mock()), question)
+    assert source in [p.section_id for p in sections]
