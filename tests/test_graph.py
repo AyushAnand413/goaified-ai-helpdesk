@@ -154,6 +154,23 @@ async def test_missing_and_sport(deps):
     ).status == "refused"
 
 
+def test_request_rejects_identity_and_never_echoes(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+
+    monkeypatch.setenv("ROUTING_VERSION", "a")
+    with TestClient(create_app()) as client:
+        assert client.post("/api/auth/demo").is_success
+        for body in [
+            {"question": " "},
+            {"question": "x" * 1001},
+            {"question": "hi", "employee_id": "test@example.com"},
+        ]:
+            result = client.post("/api/ask", json=body)
+            assert result.status_code == 422 and "test@example.com" not in result.text
+
+
 async def test_identity_is_self_only(deps):
     deps.provider.classify.return_value = Intent.leave
     r = await Helpdesk(deps).ask(

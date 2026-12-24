@@ -5,10 +5,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from fastapi.testclient import TestClient
 
 from app.contracts import LeaveBalance
 from app.graph import Dependencies, Helpdesk
 from app.local_models import DEBERTA, MINILM, IntentScores, LocalModels, RetrievalPlan
+from app.main import create_app
 from app.model import Decision, Intent, get_provider
 from app.retrieval import read_policies
 from app.settings import Settings
@@ -121,6 +123,18 @@ def test_plan_differentiates_sources_without_authorizing_reads(monkeypatch):
     local.classify.side_effect = [record, policy]
     plan = local.plan("My leave balance and how can I use the cafeteria?", True)
     assert plan.search and plan.query == "how can I use the cafeteria"
+
+
+@pytest.mark.parametrize("version", ["b", "c"])
+def test_local_routing_is_explicit_and_offline(monkeypatch, tmp_path, version):
+    monkeypatch.setenv("ROUTING_VERSION", version)
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("MODEL_DIR", str(tmp_path))
+    with pytest.raises(RuntimeError, match="Missing local routing weights"):
+        create_app()
+    monkeypatch.setattr("app.local_models.LocalModels", Mock())
+    with TestClient(create_app()) as client:
+        assert client.get("/health").headers["X-Helpdesk-Routing"] == version
 
 
 def test_cached_cpu_models_on_independent_examples():

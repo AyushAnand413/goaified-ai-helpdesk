@@ -4,6 +4,16 @@ from uuid import uuid4
 import pytest
 
 
+@pytest.fixture(scope="session")
+def account_dir(tmp_path_factory):
+    return tmp_path_factory.mktemp("demo-identities")
+
+
+@pytest.fixture(autouse=True)
+def isolate_accounts(monkeypatch, account_dir):
+    monkeypatch.setattr("app.main.ACCOUNT_DIR", account_dir)
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
         for marker, key in [
