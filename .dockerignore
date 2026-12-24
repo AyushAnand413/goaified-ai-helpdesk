@@ -5,3 +5,16 @@
 __pycache__
 .pytest_cache
 .quota
+progress.md
+plan.md
+AGENTS.md
+problem statement.md
+.uv-cache
+.ruff_cache
+.local
+models
+volumes
+*.wav
+*.webm
+*.bin
+*.onnx
