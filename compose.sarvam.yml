@@ -1,0 +1,13 @@
+services:
+  ollama:
+    profiles: [local-only]
+  setup:
+    depends_on: !override
+      db:
+        condition: service_healthy
+    environment:
+      LLM_PROVIDER: sarvam
+  web:
+    environment:
+      LLM_PROVIDER: sarvam
+      SARVAM_API_KEY: ${SARVAM_API_KEY:?Set SARVAM_API_KEY for the Sarvam backend}

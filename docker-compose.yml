@@ -1,0 +1,72 @@
+x-app: &app
+  build: .
+  image: ${COMPOSE_PROJECT_NAME:-goaified}-helpdesk:local
+  volumes:
+    - models:/models
+
+x-runtime: &runtime
+  PGHOST: db
+  PGDATABASE: helpdesk
+  POLICY_PASSWORD: ${POLICY_PASSWORD:-demo_policy}
+  LEAVE_PASSWORD: ${LEAVE_PASSWORD:-demo_leave}
+  MODEL_DIR: /models
+  ROUTING_VERSION: ${ROUTING_VERSION:-c}
+  HF_HOME: /models/hf
+  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
+  OLLAMA_URL: http://ollama:11434
+  WHISPER_MODEL: base.en
+  LLM_PROVIDER: ollama
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: helpdesk
+      POSTGRES_PASSWORD: ${OWNER_PASSWORD:-demo_owner}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "helpdesk", "-h", "localhost"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - weights:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 4s
+      timeout: 5s
+      retries: 40
+  setup:
+    <<: *app
+    environment:
+      <<: *runtime
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-demo_owner}
+    command: uv run python -m scripts.setup
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+  web:
+    <<: *app
+    environment:
+      <<: *runtime
+      HF_HUB_OFFLINE: "1"
+      HELPDESK_TRACE: ${HELPDESK_TRACE:-false}
+      HELPDESK_BROWSER_TRACE: ${HELPDESK_BROWSER_TRACE:-false}
+      HELPDESK_GENERATE: ${HELPDESK_GENERATE:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-goaified-demo}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+volumes:
+  database:
+  weights:
+  models:
