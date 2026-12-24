@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -5,8 +6,9 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from app import tracing
+from app import tracing, voice
 from app.accounts import COOKIE, SESSION_SECONDS, Accounts, Login
 from app.contracts import Action, AskRequest, Reply
 from app.graph import Dependencies, Helpdesk
@@ -197,4 +199,23 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
         response.headers["X-Helpdesk-Routing"] = settings.routing_version
         return {"status": "ok"}
 
+    @app.post("/api/voice")
+    async def speak(request: Request) -> Reply:
+        current(request)
+        audio = await voice.upload(request)
+        try:
+            transcript = await asyncio.to_thread(voice.transcribe, audio)
+        except ValueError:
+            raise HTTPException(
+                422, "Try speaking clearly for up to 20 seconds."
+            ) from None
+        except Exception:
+            raise HTTPException(
+                503, "Speech unavailable. Please type instead."
+            ) from None
+        if not transcript.strip():
+            raise HTTPException(422, "No speech heard. Please try again.")
+        return await submit(transcript, request, True)
+
+    app.mount("/", StaticFiles(directory="app/static", html=True))
     return app
