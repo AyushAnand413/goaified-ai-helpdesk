@@ -14,6 +14,7 @@ from langsmith import tracing_context
 from app import tracing
 from app.answers import checked, compose, extract_summary, issue
 from app.contracts import LeaveBalance, LeaveSnapshot, Reply
+from app.grounding import rewrite
 from app.mcp_client import get_my_leave
 from app.model import Intent, InvalidSelection, ModelProvider
 from app.periods import leave_scope, usage_month
@@ -397,6 +398,17 @@ def build_graph(deps: Dependencies):
                 "This is your current overall balance. Only usage has a monthly breakdown. "
                 + reply.answer
             )
+        if (
+            not isinstance(deps.provider, ModelProvider)
+            or not deps.provider.settings.helpdesk_generate
+        ):
+            tracing.reason("disabled")
+        elif not passage or reply.status != "answered" or checked(reply) is not reply:
+            tracing.reason("insufficient_evidence")
+        elif s["attempts"] >= 2:
+            tracing.reason("budget_spent")
+        else:
+            reply = await rewrite(deps.provider, passage, reply)
         return {"calls": calls, "reply": reply}
 
     def final(s):
