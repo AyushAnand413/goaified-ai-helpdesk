@@ -69,7 +69,7 @@ def decode(audio: bytes):
         for frame in container.decode(audio=0):
             for chunk in resampler.resample(frame):
                 samples += chunk.samples
-                if samples > 320000:
+                if samples > 122 * 16000:  # Allow for scheduling and Opus padding.
                     raise ValueError("Recording too long")
                 frames.append(chunk.to_ndarray().ravel())
     if not frames:

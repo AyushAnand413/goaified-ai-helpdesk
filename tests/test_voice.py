@@ -8,11 +8,11 @@ from app.main import create_app
 from app.voice import decode
 
 
-def wav(seconds):
+def wav(seconds, sample=b"\0\0"):
     out = io.BytesIO()
     with wave.open(out, "wb") as w:
         w.setparams((1, 2, 16000, 0, "NONE", ""))
-        w.writeframes(bytes(32000 * seconds))
+        w.writeframes(sample * (16000 * seconds))
     return out.getvalue()
 
 
@@ -37,10 +37,12 @@ def test_voice_uses_same_graph(monkeypatch, q):
         assert voice["status"] == "refused" and voice["tool_calls"] == 0
 
 
-@pytest.mark.parametrize("seconds", [1, 21])
-def test_silent_or_long(seconds):
-    with pytest.raises(ValueError):
-        decode(wav(seconds))
+def test_silent_or_long():
+    with pytest.raises(ValueError, match="No speech"):
+        decode(wav(1))
+    with pytest.raises(ValueError, match="too long"):
+        decode(wav(123))
+    assert len(decode(wav(30, b"\x00\x10"))) == 30 * 16000
 
 
 def test_rejected_upload(monkeypatch):

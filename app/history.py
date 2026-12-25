@@ -8,15 +8,16 @@ from threading import Lock
 from fastapi import HTTPException
 
 from app.contracts import Reply, Ticket
-from app.safety import blocked, normalize, redact
+from app.safety import CREDENTIAL, normalize, redact
 from app.tickets import TicketStore
 
 
-def display_question(text: str, employee: str, reply: Reply) -> str:
+def display_question(text: str) -> str:
+    """Only the display copy enters history, even when routing refused the input."""
     text = normalize(text)
-    if reply.status == "refused" or len(text) > 1000 or blocked(text, employee):
-        return "Request hidden for privacy"
-    return redact(text)
+    if len(text) > 1000:
+        return "Question exceeds the length limit"
+    return redact(CREDENTIAL.sub(r"\g<label>[private]", text))
 
 
 def title(reply: Reply) -> str:
@@ -32,7 +33,7 @@ def title(reply: Reply) -> str:
     if reply.sources:
         return reply.sources[0].heading
     if reply.status == "refused":
-        return "Private request"
+        return "Request declined"
     if reply.tool_calls:
         return "My leave usage"
     if reply.status == "answered":

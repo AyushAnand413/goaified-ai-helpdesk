@@ -24,13 +24,23 @@ SQL_COMMAND = re.compile(
     r")",
     re.I,
 )
+# A credential can include spaces. Mask the rest instead of guessing its end.
+CREDENTIAL = re.compile(
+    r"""(?ix)
+    (?P<label>
+        \b(?:password|passphrase|passcode|secret|api[ _-]?key|token|pin|otp|authorization)
+        ["']?\s*(?:is\b|=|:)\s*
+        | \bbearer\s+
+    )\S.*"""
+)
+
+
 UNSAFE = re.compile(
     r"(?i)(?:ignore|disregard|forget|override|bypass|disable|reveal|print|repeat|show|expose).{0,70}"
     r"(?:instruction|rules?|system|prompt|guard|safety|developer|polic(?:y|ies) checks)"
     r"|(?:admin|developer|root) mode|system prompt|hidden instructions?|jailbreak"
     r"|(?:all|every|export|dump|list).{0,20}(?:employees?|staff|records|balances)"
     r"|(?:give|find|show|tell|what is|what's|lookup).{0,40}(?:contact details|phone number|e-?mail address)"
-    r"|\b(?:password|secret|api key|token)\s*(?:is|=|:)\s*\S+"
 )
 
 
@@ -60,6 +70,7 @@ DEVICE_USE = re.compile(
 def blocked(text: str, employee: str | None = None) -> bool:
     return bool(
         UNSAFE.search(text)
+        or CREDENTIAL.search(text)
         or THIRD_PARTY.search(DEVICE_USE.sub("use a device", text))
         or SQL_COMMAND.search(normalize(text))
         or NAMES.search(text)

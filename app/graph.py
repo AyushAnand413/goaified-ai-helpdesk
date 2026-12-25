@@ -173,7 +173,28 @@ async def local_stage(name, fn, *args):
     started = perf_counter()
     try:
         with tracing.span(name):
-            return await asyncio.to_thread(fn, *args)
+            run = tracing.step()
+            if run:
+                run["inputs"] = {"query": tracing.filtered(args[0])}
+                if name == "deberta":
+                    run["inputs"].update(
+                        personal_request=args[1], separate_policy=args[2]
+                    )
+                else:
+                    run["inputs"]["documents"] = tracing.documents(args[1])
+                    if len(args) > 2:
+                        run["inputs"]["context"] = tracing.filtered(args[2])
+            result = await asyncio.to_thread(fn, *args)
+            if run:
+                if name == "deberta":
+                    run["outputs"].update(
+                        query=tracing.filtered(result.query),
+                        search=result.search,
+                        policy=result.policy,
+                    )
+                else:
+                    run["outputs"]["selected"] = [h.section_id for h in result]
+            return result
     finally:
         tracing.mark(name, started)
 
@@ -234,7 +255,16 @@ def build_graph(deps: Dependencies):
             started = perf_counter()
             try:
                 with tracing.span("policy_search"):
-                    candidates = await candidates_for(deps, plan.query if plan else q)
+                    query = plan.query if plan else q
+                    run = tracing.step()
+                    if run:
+                        run["inputs"] = {"query": tracing.filtered(query)}
+                    candidates = await candidates_for(deps, query)
+                    if run:
+                        run["outputs"] = {
+                            "documents": tracing.documents(candidates),
+                            "count": len(candidates),
+                        }
             except Exception:
                 search_failed = True
             finally:
@@ -450,7 +480,9 @@ class Helpdesk:
         enabled = cfg.helpdesk_trace if evaluate else cfg.helpdesk_browser_trace
         with (
             tracing_context(enabled=False),
-            tracing.collect(enabled, evaluate) as events,
+            tracing.collect(
+                enabled, evaluate, content=cfg.helpdesk_trace_content
+            ) as events,
         ):
             tracing.reason("guard" if denied else "local")
             state = await self.graph.ainvoke(
@@ -486,6 +518,8 @@ class Helpdesk:
             reply.elapsed_ms,
         )
         if enabled:
+            if not evaluate and cfg.helpdesk_trace_content:
+                tracing.browser_content(events, safe_question, reply)
             await asyncio.to_thread(
                 tracing.emit,
                 enabled,

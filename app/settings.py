@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     gemini_demo: bool = False
     helpdesk_trace: bool = False
     helpdesk_browser_trace: bool = False
+    helpdesk_trace_content: bool = False
     helpdesk_generate: bool = False
 
     @property

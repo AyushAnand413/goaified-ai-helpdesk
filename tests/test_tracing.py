@@ -167,3 +167,38 @@ def test_confirm_export_error_does_not_repeat_write(monkeypatch, tmp_path):
         and draft["token"] not in raw
         and "disconnecting" not in raw
     )
+
+
+async def test_filtered_browser_content(tmp_path, monkeypatch):
+    from app import tracing
+    from app.contracts import Reply
+
+    monkeypatch.setenv("HELPDESK_BROWSER_TRACE", "true")
+    monkeypatch.setenv("HELPDESK_TRACE_CONTENT", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
+    monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
+    client = Mock()
+    monkeypatch.setattr(tracing, "Client", client)
+    desk = Helpdesk(Dependencies(AsyncMock()))
+    reply = await desk.ask(
+        "Summarize my VPN keeps disconnecting. Email a@example.org", employee="E102"
+    )
+    payload = client.return_value.create_run.call_args.kwargs
+    assert "VPN" in payload["inputs"]["question"]
+    assert payload["outputs"]["answer"] == reply.answer
+    assert "example.org" not in str(payload)
+    assert client.call_args.kwargs["hide_inputs"] is False
+    assert client.call_args.kwargs["hide_outputs"] is False
+
+    with tracing.collect(True, False) as root:
+        monthly = Reply(
+            status="answered",
+            answer="You used 2 days of leave in June 2026.",
+            tool_calls=1,
+        )
+        tracing.browser_content(root, "My password is private", monthly)
+        assert root["inputs"]["question"] == "[private]"
+        assert root["outputs"]["answer"] == "[private leave record]"
+    with tracing.collect(True, True) as root:
+        tracing.browser_content(root, "How do I reset my password?", reply)
+        assert root["inputs"] == root["outputs"] == {}

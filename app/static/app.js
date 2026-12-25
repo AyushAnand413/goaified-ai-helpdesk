@@ -1,4 +1,4 @@
-import {listen, stopSpeech, cancelVoice, finishVoice, startVoice} from "./voice.js";
+import {listen, stopSpeech, cancelVoice, finishVoice, resumeVoice, startVoice} from "./voice.js";
 
 const $ = id => document.getElementById(id);
 const status = message => { $("status").textContent = message; };
@@ -79,7 +79,8 @@ matchMedia("(max-width:940px)").addEventListener("change",() => menu(false));
 function setPhase(next, message="") {
   phase = next;
   $("announcement").textContent="";
-  const recording = phase === "recording";
+  const recording = ["recording","paused","limit"].includes(phase);
+  $("resume").hidden = phase !== "paused";
   const busy = phase !== "idle";
   $("workspace").querySelectorAll("nav button, #suggestions button, #recent button, #thread button").forEach(b => b.disabled=busy);
   $("question").disabled = $("speak").disabled = busy;
@@ -87,7 +88,7 @@ function setPhase(next, message="") {
   $("discard").hidden = !recording && phase !== "waiting";
   $("recording").hidden = !recording;
   $("send").disabled = busy && !recording;
-  $("send").querySelector("span").textContent = recording ? "Stop & send" : "Send";
+  $("send").querySelector("span").textContent = phase === "recording" ? "Stop & send" : "Send";
   status(message);
 }
 
@@ -380,7 +381,7 @@ async function ask(clip) {
 }
 $("compose").onsubmit = e => {
   e.preventDefault();
-  if (phase==="recording") finishVoice();
+  if (["recording","paused","limit"].includes(phase)) finishVoice();
   else ask();
 };
 $("question").onkeydown = e => {
@@ -389,11 +390,25 @@ $("question").onkeydown = e => {
     $("compose").requestSubmit();
   }
 };
+const listening = () => setPhase("recording","Listening. Five seconds of silence pauses recording. Enter sends.");
+$("resume").onclick = () => {
+  if (resumeVoice()) listening();
+};
+document.addEventListener("keydown", event => {
+  if (event.key !== "Enter" || event.isComposing || event.shiftKey ||
+      !["recording","paused","limit"].includes(phase) ||
+      event.target.closest("button, input, textarea, a")) return;
+  event.preventDefault();
+  if (!event.repeat) finishVoice();
+});
 $("speak").onclick = () => {
   stopSpeech();
   setPhase("waiting","Waiting for microphone access…");
   startVoice(
-    ()=>setPhase("recording","Listening… Up to 20 seconds."),
+    listening,
+    limit => limit
+      ? setPhase("limit","Two-minute limit reached. Send or cancel this recording.")
+      : setPhase("paused","Paused after 5 seconds of silence. Resume, send or cancel."),
     clip=>ask(clip),
     ()=>setPhase("idle","Microphone unavailable. Allow access in Chrome or Edge, or type instead.")
   );

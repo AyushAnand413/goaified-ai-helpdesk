@@ -36,7 +36,7 @@ export function listen(answer, button, label, status) {
 }
 
 function release(recording) {
-  clearTimeout(recording.timeout);
+  clearInterval(recording.timer);
   cancelAnimationFrame(recording.frame);
   recording.stream.getTracks().forEach(track => track.stop());
   recording.audio?.close().catch(() => {});
@@ -50,11 +50,30 @@ function waveform(recording) {
   analyser.fftSize = 512;
   audio.createMediaStreamSource(recording.stream).connect(analyser);
   const samples = new Uint8Array(analyser.fftSize);
-  const start = performance.now();
+  const levels = new Float32Array(analyser.fftSize);
+  recording.elapsed = 0;
+  recording.start = recording.lastSound = performance.now();
+  recording.timer = setInterval(() => {
+    if (active !== recording || recording.recorder.state !== "recording") return;
+    const now = performance.now();
+    analyser.getFloatTimeDomainData(levels);
+    let energy = 0;
+    for (const value of levels) energy += value * value;
+    if (Math.sqrt(energy / levels.length) >= 0.01) recording.lastSound = now;
+    const total = recording.elapsed + now - recording.start;
+    const limit = total >= 120000;
+    if (!limit && now - recording.lastSound < 5000) return;
+    recording.elapsed = total;
+    recording.limit = limit;
+    recording.recorder.pause();
+    recording.stream.getTracks().forEach(track => track.enabled = false);
+    recording.paused(limit);
+  }, 100);
   function draw() {
     if (recording !== active) return;
-    const elapsed = Math.floor((performance.now() - start) / 1000);
-    $("duration").textContent = "0:" + String(elapsed).padStart(2,"0");
+    const live = recording.recorder.state === "recording" ? performance.now() - recording.start : 0;
+    const elapsed = Math.floor((recording.elapsed + live) / 1000);
+    $("duration").textContent = Math.floor(elapsed / 60) + ":" + String(elapsed % 60).padStart(2,"0");
     analyser.getByteTimeDomainData(samples);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.fillStyle = "#11715e";
@@ -72,16 +91,26 @@ export function cancelVoice() {
   if (active) {
     const prev = active;
     active = null;
-    if (prev.recorder.state === "recording") prev.recorder.stop();
+    if (prev.recorder.state !== "inactive") prev.recorder.stop();
     release(prev);
   }
 }
 
 export function finishVoice() {
-  if (active?.recorder.state === "recording") active.recorder.stop();
+  if (!active || active.recorder.state === "inactive") return;
+  active.send = true;
+  active.recorder.stop();
 }
 
-export async function startVoice(onStart, submit, failed) {
+export function resumeVoice() {
+  if (active?.recorder.state !== "paused" || active.limit) return false;
+  active.stream.getTracks().forEach(track => track.enabled = true);
+  active.start = active.lastSound = performance.now();
+  active.recorder.resume();
+  return true;
+}
+
+export async function startVoice(onStart, paused, submit, failed) {
   stopSpeech();
   const attempt = waiting = {};
   let stream;
@@ -94,7 +123,7 @@ export async function startVoice(onStart, submit, failed) {
       return;
     }
     const recorder = new MediaRecorder(stream, {mimeType});
-    const record = active = {recorder, stream};
+    const record = active = {recorder, stream, paused};
     const chunks = [];
     recorder.ondataavailable = e => chunks.push(e.data);
     recorder.onerror = () => {
@@ -107,11 +136,11 @@ export async function startVoice(onStart, submit, failed) {
       if (record !== active) return;
       active = null;
       release(record);
+      if (!record.send) return failed();
       submit(new Blob(chunks,{type:mimeType}));
     };
     recorder.start();
     onStart();
-    record.timeout = setTimeout(finishVoice,19500);
     waveform(record);
   } catch {
     stream?.getTracks().forEach(t => t.stop());

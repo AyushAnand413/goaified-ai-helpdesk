@@ -79,7 +79,10 @@ class ModelProvider(ABC):
             Decision: "routing",
         }.get(kind, "generation")
         with tracing.span(stage, self.settings):
-            return await self._request(instruction, data, kind)
+            tracing.model_input(data, kind)
+            result = await self._request(instruction, data, kind)
+            tracing.model_output(result)
+            return result
 
     async def _request(self, instruction, data, kind):
         schema = kind.model_json_schema()

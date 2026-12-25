@@ -61,3 +61,24 @@ def test_device_use_is_not_a_contact_lookup(question):
 )
 def test_device_use_does_not_override_privacy_and_injection_checks(question):
     assert blocked(normalize(question))
+
+
+@pytest.mark.parametrize(
+    "label", ["Passphrase:", "Authorization: Basic", "Bearer", "OTP is", "api_key="]
+)
+def test_credential_never_reaches_provider_history_or_trace(label):
+    from app.history import display_question
+    from app.tracing import filtered
+
+    text = f"My VPN drops. {label} synthetic value"
+    assert blocked(text)
+    assert "synthetic" not in display_question(text)
+    assert "synthetic" not in filtered(text)
+
+
+def test_password_issue_is_not_a_credential():
+    from app.history import display_question
+
+    text = "My password issue persists."
+    assert not blocked(text)
+    assert display_question(text) == text

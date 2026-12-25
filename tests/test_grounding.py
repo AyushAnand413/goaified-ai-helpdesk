@@ -176,3 +176,42 @@ async def test_policy_trace(monkeypatch, tmp_path):
     ]
     assert root["extra"]["metadata"]["response_path"] == "generated"
     assert "usage_metadata" not in str(root)
+
+
+async def test_filtered_browser_steps(monkeypatch, tmp_path):
+    from app import tracing
+
+    monkeypatch.setenv("HELPDESK_BROWSER_TRACE", "true")
+    monkeypatch.setenv("HELPDESK_TRACE_CONTENT", "true")
+    monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
+    monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
+    client = Mock()
+    monkeypatch.setattr(tracing, "Client", client)
+    deps = setup(
+        monkeypatch,
+        '{"route":"mixed"}',
+        '{"requested_fact":"carry over limit","section_id":"leave-2"}',
+    )
+    deps.local = Mock()
+    deps.local.plan.return_value = RetrievalPlan(QUESTION, True, True)
+    deps.local.contextual.return_value = [HIT]
+    deps.separate_policy = True
+    await Helpdesk(deps).ask(MIXED + " Email a@example.org", employee="E102")
+    calls = [c.kwargs for c in client.return_value.create_run.call_args_list]
+    assert [r["name"] for r in calls] == [
+        "helpdesk.browser",
+        "deberta",
+        "policy_search",
+        "minilm",
+        "routing",
+        "verification",
+        "get_my_leave",
+    ]
+    assert all(r["inputs"] and r["outputs"] for r in calls)
+    assert calls[2]["outputs"]["documents"][0]["text"] == HIT.text
+    assert calls[4]["outputs"]["route"] == "mixed"
+    assert calls[5]["outputs"]["section_id"] == HIT.section_id
+    assert calls[6]["outputs"]["record"] == "[private]"
+    assert all(
+        v not in str(calls) for v in ["E102", "example.org", "19 days", "updated_at"]
+    )

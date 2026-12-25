@@ -1,6 +1,8 @@
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -13,8 +15,9 @@ from app.accounts import COOKIE, SESSION_SECONDS, Accounts, Login
 from app.contracts import Action, AskRequest, Reply
 from app.graph import Dependencies, Helpdesk
 from app.history import display_question
+from app.mcp_client import LeaveSessions
 from app.model import get_provider
-from app.retrieval import read_policies
+from app.retrieval import encoder, read_policies
 from app.safety import blocked, redact
 from app.settings import Settings
 from app.tickets import DuplicateTicket
@@ -22,8 +25,25 @@ from app.tickets import DuplicateTicket
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logging.getLogger("uvicorn.error").info("Ready")
-    yield
+    logger = logging.getLogger("uvicorn.error")
+    # ASGI lifespan state is local to one event loop, even for a shared app.
+    sessions = LeaveSessions()
+    desk = getattr(app.state, "desk", None)
+    prepare = desk is None and bool(os.getenv("LEAVE_PASSWORD"))
+    if desk is None:
+        desk = Helpdesk(replace(app.state.deps, leave=sessions.lookup))
+    if prepare:
+        sessions.prepare("E102")  # Demo account, no tool call or employee read.
+    warm = None
+    if os.getenv("POLICY_PASSWORD"):
+        warm = asyncio.create_task(asyncio.to_thread(encoder))
+    logger.info("Ready")
+    try:
+        yield {"desk": desk, "leave_sessions": sessions if prepare else None}
+    finally:
+        await sessions.close()
+        if warm:
+            await asyncio.gather(warm, return_exceptions=True)
 
 
 ACCOUNT_DIR = Path(".local/desk")
@@ -40,7 +60,7 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
 
         deps.local = LocalModels(settings.model_dir)
         deps.separate_policy = settings.routing_version == "c"
-    app.state.desk = Helpdesk(deps)
+    app.state.deps = deps
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
@@ -111,8 +131,10 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
         return {"signed_out": True}
 
     @app.get("/api/history")
-    def history(request: Request):
+    async def history(request: Request):
         session = current(request)
+        if request.state.leave_sessions:
+            request.state.leave_sessions.prepare(session.employee)
         return session.workspace.history(session.view)
 
     @app.get("/api/policies/{section_id}")
@@ -149,7 +171,7 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
         session = current(request)
         chat = request.headers.get("X-Conversation")
         session.workspace.check(chat)
-        reply = await app.state.desk.ask(
+        reply = await request.state.desk.ask(
             text,
             employee=session.employee,
             evaluate=evaluation,
@@ -158,7 +180,7 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
         )
         current(request)
         if not evaluation:
-            reply.display_question = display_question(text, session.employee, reply)
+            reply.display_question = display_question(text)
             session.workspace.add(chat, reply, spoken, session.view)
         return reply
 
@@ -207,7 +229,8 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
             transcript = await asyncio.to_thread(voice.transcribe, audio)
         except ValueError:
             raise HTTPException(
-                422, "Try speaking clearly for up to 20 seconds."
+                422,
+                "No usable audio. Speak clearly for up to two minutes and try again.",
             ) from None
         except Exception:
             raise HTTPException(

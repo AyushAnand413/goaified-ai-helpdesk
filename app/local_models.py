@@ -9,6 +9,7 @@ import numpy as np
 import onnxruntime as ort
 from tokenizers import Tokenizer
 
+from app import tracing
 from app.retrieval import Passage
 from app.safety import personal
 
@@ -166,9 +167,18 @@ class LocalModels:
         index = self.classifier.config["label2id"]["entailment"]
         # These groups are independent. A user can ask for both sources.
         scores = weights[:, index] / weights.sum(axis=1)
-        return IntentScores(
+        result = IntentScores(
             float(scores[: len(record)].max()), float(scores[len(record) :].max())
         )
+        if run := tracing.step():
+            run["outputs"].setdefault("scores", []).append(
+                dict(
+                    query=tracing.filtered(question),
+                    personal=result.personal,
+                    policy=result.policy,
+                )
+            )
+        return result
 
     def plan(
         self, question: str, permitted: bool, check_permissions: bool = False
@@ -217,9 +227,19 @@ class LocalModels:
 
     def relevant(self, question: str, hits: list[Passage]) -> list[Passage]:
         # MiniLM emits raw relevance logits, not cosine similarities.
-        return [
-            hit for hit, logit in self.rank(question, hits) if logit >= MIN_RELEVANCE
-        ]
+        ranked = self.rank(question, hits)
+        if run := tracing.step():
+            run["outputs"].setdefault("rankings", []).append(
+                dict(
+                    query=tracing.filtered(question),
+                    threshold=MIN_RELEVANCE,
+                    scores=[
+                        dict(section_id=h.section_id, logit=float(score))
+                        for h, score in ranked
+                    ],
+                )
+            )
+        return [hit for hit, logit in ranked if logit >= MIN_RELEVANCE]
 
     def contextual(
         self, focus: str, hits: list[Passage], question: str
