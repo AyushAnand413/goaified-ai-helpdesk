@@ -12,7 +12,7 @@ from app.retrieval import read_policies
 from app.settings import Settings
 
 
-@pytest.mark.parametrize("provider", ["gemini", "ollama"])
+@pytest.mark.parametrize("provider", ["gemini", "sarvam"])
 async def test_candidate_schema_and_fenced_json(provider, monkeypatch):
     model = get_provider(Settings(llm_provider=provider, gemini_api_key="offline"))
     hits = list(read_policies(Path("data/policies")).values())[:2]
@@ -45,7 +45,7 @@ async def test_candidate_schema_and_fenced_json(provider, monkeypatch):
 async def test_failed_routing_is_private_and_diagnosable(
     local_models, output, reason, caplog, monkeypatch
 ):
-    model = get_provider(Settings(llm_provider="ollama"))
+    model = get_provider(Settings(llm_provider="sarvam"))
 
     async def generate(*args):
         if isinstance(output, Exception):
@@ -94,7 +94,7 @@ async def test_failed_routing_is_private_and_diagnosable(
     ],
 )
 async def test_new_mixed_questions(question, expected, monkeypatch, cpu_models):
-    model = get_provider(Settings(llm_provider="ollama"))
+    model = get_provider(Settings(llm_provider="sarvam"))
 
     async def generate(instruction, data, schema):
         # Simulate model output only. The database determines rank and content.

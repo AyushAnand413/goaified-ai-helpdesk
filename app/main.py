@@ -168,14 +168,20 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
     async def submit(text, request, spoken=False):
         session = current(request)
         chat = request.headers.get("X-Conversation")
-        session.workspace.check(chat)
-        reply = await request.state.desk.ask(
-            text,
-            employee=session.employee,
-            evaluate=evaluation,
-            tickets=session.workspace.tickets,
-            session_id=request.cookies[COOKIE],
-        )
+        question = session.workspace.resolve_question(chat, text)
+        if question is None:
+            reply = Reply(
+                status="unknown",
+                answer="Could you specify the leave question or ticket number?",
+            )
+        else:
+            reply = await request.state.desk.ask(
+                question,
+                employee=session.employee,
+                evaluate=evaluation,
+                tickets=session.workspace.tickets,
+                session_id=request.cookies[COOKIE],
+            )
         current(request)
         if not evaluation:
             reply.display_question = display_question(text)

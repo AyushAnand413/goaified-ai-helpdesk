@@ -88,7 +88,7 @@ async def test_local_failure_cannot_trigger_cloud_or_mcp(deps):
 
 
 async def test_mixed_only_sends_ranked_handbook_and_redacted_request(deps, monkeypatch):
-    model = get_provider(Settings(llm_provider="ollama"))
+    model = get_provider(Settings(llm_provider="sarvam"))
     deps.provider = model
     allowed = deps.search.return_value[0]
     deps.local.plan.side_effect = None
@@ -131,7 +131,7 @@ def test_plan_differentiates_sources_without_authorizing_reads(monkeypatch):
 
 
 def test_missing_routing_weights_fail_startup(monkeypatch, tmp_path):
-    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_PROVIDER", "sarvam")
     monkeypatch.setenv("MODEL_DIR", str(tmp_path))
     with pytest.raises(RuntimeError, match="Missing local routing weights"):
         create_app()

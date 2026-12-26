@@ -11,10 +11,7 @@ x-runtime: &runtime
   LEAVE_PASSWORD: ${LEAVE_PASSWORD:-demo_leave}
   MODEL_DIR: /models
   HF_HOME: /models/hf
-  OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
-  OLLAMA_URL: http://ollama:11434
   WHISPER_MODEL: base.en
-  LLM_PROVIDER: ollama
 
 services:
   db:
@@ -29,15 +26,6 @@ services:
       interval: 3s
       timeout: 3s
       retries: 40
-  ollama:
-    image: ollama/ollama
-    volumes:
-      - weights:/root/.ollama
-    healthcheck:
-      test: ["CMD", "ollama", "list"]
-      interval: 4s
-      timeout: 5s
-      retries: 40
   setup:
     <<: *app
     environment:
@@ -47,12 +35,12 @@ services:
     depends_on:
       db:
         condition: service_healthy
-      ollama:
-        condition: service_healthy
   web:
     <<: *app
     environment:
       <<: *runtime
+      LLM_PROVIDER: sarvam
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
       HF_HUB_OFFLINE: "1"
       HELPDESK_TRACE: ${HELPDESK_TRACE:-false}
       HELPDESK_BROWSER_TRACE: ${HELPDESK_BROWSER_TRACE:-false}
@@ -68,5 +56,4 @@ services:
 
 volumes:
   database:
-  weights:
   models:

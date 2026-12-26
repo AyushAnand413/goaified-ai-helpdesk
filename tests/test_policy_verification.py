@@ -19,7 +19,7 @@ QUESTION = f"Please show my leave balance and {FOCUS}?"
 
 @pytest.fixture
 def deps(monkeypatch):
-    provider = get_provider(Settings(llm_provider="ollama"))
+    provider = get_provider(Settings(llm_provider="sarvam"))
     monkeypatch.setattr(provider, "generate", AsyncMock())
     section = next(iter(read_policies(Path("data/policies")).values()))
     local = Mock()
@@ -233,7 +233,7 @@ async def test_native_retrieval_and_mcp_with_mocked_decisions(monkeypatch):
     root = Settings().model_dir
     if not all((s.folder(root) / s.weights).is_file() for s in (DEBERTA, MINILM)):
         pytest.skip("Optional CPU models absent")
-    provider = get_provider(Settings(llm_provider="ollama"))
+    provider = get_provider(Settings(llm_provider="sarvam"))
 
     async def generate(instruction, data, schema):
         if "route" in schema["properties"]:

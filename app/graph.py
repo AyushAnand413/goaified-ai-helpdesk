@@ -18,10 +18,9 @@ from app.grounding import rewrite
 from app.mcp_client import get_my_leave
 from app.model import Intent, InvalidSelection, ModelProvider
 from app.periods import leave_scope, usage_month
-from app.quota import QuotaError
 from app.retrieval import Passage, search
 from app.safety import blocked, normalize, personal, redact, self_reference
-from app.tickets import requested
+from app.tickets import TICKET_STATUS, requested
 
 if TYPE_CHECKING:
     from app.local_models import LocalModels
@@ -65,8 +64,8 @@ def unavailable():
 
 def routing_failure(exc: Exception) -> str:
     """Only low-cardinality categories are safe to log, never the exception text."""
-    if isinstance(exc, QuotaError):
-        return "quota"
+    if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+        return "rate_limit"
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return "timeout"
     if isinstance(exc, InvalidSelection):
@@ -407,20 +406,32 @@ class Helpdesk:
             ) as events,
         ):
             tracing.reason("guard" if denied else "local")
-            state = await self.graph.ainvoke(
-                {
-                    "employee": employee,
-                    "question": safe_question,
-                    "permitted": personal(safe_question),
-                    "denied": denied,
-                }
+            lookup = (
+                TICKET_STATUS.fullmatch(safe_question)
+                if tickets is not None and session_id
+                else None
             )
+            if lookup:
+                state = {
+                    "route": Intent.support,
+                    "reply": tickets.lookup(lookup["number"]),
+                }
+            else:
+                state = await self.graph.ainvoke(
+                    {
+                        "employee": employee,
+                        "question": safe_question,
+                        "permitted": personal(safe_question),
+                        "denied": denied,
+                    }
+                )
         reply = state["reply"]
         if (
             tickets is not None
             and session_id
             and state.get("route") == Intent.support
             and reply.status == "answered"
+            and not lookup
             and requested(state["question"])
         ):
             reply.ticket_draft = tickets.preview_ticket(issue(redact(q)), session_id)

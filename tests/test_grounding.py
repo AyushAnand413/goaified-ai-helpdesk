@@ -19,7 +19,7 @@ RECORD = dict(granted=23, used=4, remaining=19, updated_at="2026-01-01T00:00:00Z
 
 def setup(monkeypatch, *responses):
     monkeypatch.setenv("HELPDESK_GENERATE", "true")
-    provider = get_provider(Settings(llm_provider="ollama"))
+    provider = get_provider(Settings(llm_provider="sarvam"))
     provider.generate = AsyncMock(side_effect=responses)
     local = Mock()
     local.plan.side_effect = lambda q, permitted: RetrievalPlan(q, True, True)
@@ -68,7 +68,7 @@ async def test_reject(monkeypatch, bad):
 
 async def test_default_policy_answer_uses_only_verification(monkeypatch):
     monkeypatch.delenv("HELPDESK_GENERATE", raising=False)
-    provider = get_provider(Settings(llm_provider="ollama"))
+    provider = get_provider(Settings(llm_provider="sarvam"))
     provider.generate = AsyncMock(
         return_value='{"requested_fact":"limit","section_id":"leave-2"}'
     )

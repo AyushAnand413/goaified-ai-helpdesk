@@ -1,0 +1,69 @@
+name: DeskMate checks
+on:
+  push:
+    branches: [dev, main, "feature/**", "fix/**", "test/**", "docs/**"]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HF_HUB_OFFLINE: "1"
+      HELPDESK_TRACE: "false"
+      HELPDESK_BROWSER_TRACE: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: python -m pip install uv==0.11.8
+      - run: uv sync --locked
+      - run: uv run --frozen ruff check app scripts tests
+      - run: uv run --frozen ruff format --check app scripts tests
+      - run: uv run --frozen pytest -q -m "not integration and not owner"
+      - run: node --test tests/voice.test.mjs
+
+  image:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_PROJECT_NAME: desk-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose
+        run: |
+          docker compose config --quiet
+          GEMINI_API_KEY=placeholder docker compose -f docker-compose.yml -f compose.gemini.yml config --quiet
+      - run: docker build -t deskmate:"$GITHUB_SHA" .
+      - name: Check imports without network access
+        run: docker run --rm --network none deskmate:"$GITHUB_SHA" .venv/bin/python -c 'import app.main, app.leave_server, scripts.setup'
+      - name: Exercise MCP and PostgreSQL permissions
+        run: |
+          docker tag deskmate:"$GITHUB_SHA" "$COMPOSE_PROJECT_NAME-helpdesk:local"
+          docker compose run --rm -e HF_HUB_OFFLINE=1 setup sh -ec '
+            .venv/bin/python -m scripts.database
+            .venv/bin/python -m pytest -q tests/test_leave.py tests/test_seed_data.py
+          '
+      - name: Remove disposable database
+        if: always()
+        run: docker compose down --volumes
+      - name: Package verified image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        run: docker save deskmate:"$GITHUB_SHA" | gzip -1 > deskmate.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/dev'
+        with:
+          name: deskmate-${{ github.sha }}
+          path: deskmate.tar.gz
+          compression-level: 0
+          retention-days: 2

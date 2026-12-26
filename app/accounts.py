@@ -71,7 +71,9 @@ class Session:
             team=team,
             guest=self.guest,
             view=self.view,
-            remaining_seconds=max(0, self.expires - time.monotonic()),
+            remaining_seconds=min(
+                SESSION_SECONDS, max(0, self.expires - time.monotonic())
+            ),
         )
 
 

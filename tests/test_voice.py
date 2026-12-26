@@ -24,7 +24,7 @@ def wav(seconds, sample=b"\0\0"):
     ],
 )
 def test_voice_uses_same_graph(monkeypatch, q):
-    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_PROVIDER", "sarvam")
     monkeypatch.setattr("app.local_models.LocalModels", lambda root: object())
     monkeypatch.setattr("app.voice.transcribe", lambda audio: q)
     with TestClient(create_app()) as client:
