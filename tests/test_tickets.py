@@ -98,3 +98,18 @@ def test_voice_and_text(local_models, monkeypatch):
         receipt = client.post(url, json={"token": draft["token"]}).json()
         assert receipt["status"] == "Open" and "@" not in str(receipt)
         assert receipt == client.post(url, json={"token": draft["token"]}).json()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Do I have any open ticket right now?",
+        "Is there an open ticket for my VPN?",
+        "Can I see my open ticket?",
+        "My open ticket is about VPN.",
+    ],
+)
+def test_open_as_adjective_never_requests_a_preview(text):
+    from app.tickets import requested
+
+    assert not requested(text)

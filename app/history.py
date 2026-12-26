@@ -8,6 +8,7 @@ from threading import Lock
 from fastapi import HTTPException
 
 from app.contracts import Reply, Ticket
+from app.followups import resolve
 from app.safety import CREDENTIAL, normalize, redact
 from app.tickets import TicketStore
 
@@ -47,6 +48,7 @@ class Turn:
     voice: bool
     at: datetime
     view: str
+    ticket_id: str | None = None
 
 
 @dataclass
@@ -66,6 +68,14 @@ class Workspace:
         if chat is not None and chat not in self.chats:
             raise HTTPException(404, "This conversation is no longer available.")
 
+    def resolve_question(self, chat: str | None, text: str) -> str | None:
+        with self.lock:
+            self.check(chat)
+            last = self.chats[chat].turns[-1] if chat else None
+            return resolve(
+                text, last.reply if last else None, last.ticket_id if last else None
+            )
+
     def add(self, chat: str | None, reply: Reply, voice: bool, view: str):
         with self.lock:
             self.check(chat)
@@ -83,6 +93,7 @@ class Workspace:
                 for turn in chat.turns:
                     draft = turn.reply.ticket_draft
                     if draft and draft.token == token:
+                        turn.ticket_id = ticket.id if ticket else None
                         turn.reply.ticket_draft = None
                         turn.reply.answer = (
                             f"Ticket {ticket.id} is open. {ticket.summary}."

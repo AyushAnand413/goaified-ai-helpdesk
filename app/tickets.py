@@ -5,8 +5,22 @@ from secrets import token_urlsafe
 from threading import Lock
 
 from app.answers import SYMPTOM
-from app.contracts import Draft, Ticket
+from app.contracts import Draft, Reply, Ticket
 from app.safety import blocked, redact
+
+# "Open" describes an existing ticket as well as the action of filing one.
+TICKET_STATUS = re.compile(
+    r"(?:please )?(?:(?:can|could|would) you )?"
+    r"(?:(?:do i have|have i got|can i see|is there|are there|how many|show(?: me)?|list|check|view)"
+    r" (?:all )?(?:of )?(?:my |any |an |a )?(?:open |active |pending )?"
+    r"(?:(?:it|support|helpdesk) )?tickets?(?: do i have| for me| right now)?"
+    r"|(?:what(?:'s| is| are) )?(?:the )?status (?:of|on) my (?:open )?tickets?"
+    r"|my (?:open )?tickets?(?: status)?"
+    r"|(?:what(?:'s| is) )?(?:the )?(?:status (?:of|on) |check |show )?"
+    r"(?:my )?(?:ticket )?(?P<number>IT-\d{4,})(?: status)?)"
+    r"[.?!]*",
+    re.I,
+)
 
 
 def requested(text: str) -> bool:
@@ -17,7 +31,10 @@ def requested(text: str) -> bool:
         return False
     return bool(
         re.search(
-            r"(?i)\b(?:open|raise|create|file|submit|log)\s+(?:(?:a|an|new|it|support|helpdesk|vpn|me|mock)\s+){0,5}ticket\b",
+            r"(?i)(?:\b(?:raise|create|file|submit|log)\s+"
+            r"|\bopen\s+(?=(?:a|an|new|me)\b)"
+            r"|(?:^|[.!?,]\s*|\bplease |\byou )open\s+)"
+            r"(?:(?:a|an|new|it|support|helpdesk|vpn|me|mock)\s+){0,5}ticket\b",
             text,
         )
     )
@@ -59,6 +76,28 @@ class TicketStore:
     def recent(self):
         with self.lock:
             return list(islice(reversed(self.receipts.values()), 100))
+
+    def lookup(self, number: str | None) -> Reply:
+        with self.lock:
+            receipts = list(reversed(self.receipts.values()))
+        if number:
+            for ticket in receipts:
+                if ticket.id == number.upper():
+                    return Reply(
+                        status="answered", answer=f"{ticket.id}: {ticket.status}."
+                    )
+            return Reply(
+                status="unknown", answer="I couldn't find that ticket in your account."
+            )
+        count = len(receipts)
+        if not count:
+            return Reply(status="answered", answer="You have no open tickets.")
+        ids = ", ".join(ticket.id for ticket in receipts[:5])
+        label = "ticket" if count == 1 else "tickets"
+        prefix = " The five most recent are " if count > 5 else " "
+        return Reply(
+            status="answered", answer=f"You have {count} open {label}.{prefix}{ids}."
+        )
 
     def _duplicate(self, summary: str) -> Ticket | None:
         if summary == "IT support request":
