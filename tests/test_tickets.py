@@ -68,12 +68,11 @@ def test_failure_and_expiry(monkeypatch):
         store.create_ticket(draft.token, "me")
 
 
-def test_voice_and_text(monkeypatch):
-    monkeypatch.setenv("ROUTING_VERSION", "a")
+def test_voice_and_text(local_models, monkeypatch):
     app = create_app()
     provider = AsyncMock()
     provider.classify.return_value = Intent.support
-    app.state.desk = Helpdesk(Dependencies(provider))
+    app.state.desk = Helpdesk(Dependencies(provider, local_models))
     q = "My VPN disconnects. Open a ticket for test@example.com"
     monkeypatch.setattr("app.voice.transcribe", lambda audio: q)
     with TestClient(app) as client:

@@ -30,10 +30,9 @@ def deps(monkeypatch):
     )
     return Dependencies(
         provider,
+        local,
         Mock(return_value=[section]),
         AsyncMock(return_value=record),
-        local,
-        separate_policy=True,
     )
 
 
@@ -135,9 +134,9 @@ def test_independent_question_overrides_record_score():
         "does the office close for holidays",
         "can unused hours be donated",
     ):
-        plan = model.plan(f"My vacation balance and {clause}?", True, True)
+        plan = model.plan(f"My vacation balance and {clause}?", True)
         assert plan.search and plan.query == clause
-    assert not model.plan("My leave balance and days taken", True, True).search
+    assert not model.plan("My leave balance and days taken", True).search
 
 
 @pytest.mark.parametrize(
@@ -176,6 +175,17 @@ async def test_unsupported_guidance_abstains(deps, found, fact):
     deps.leave.assert_not_called()
 
 
+async def test_invented_citation_is_logged_without_content(deps, caplog):
+    deps.provider.generate.side_effect = [
+        '{"route":"mixed"}',
+        '{"requested_fact":"location","section_id":"invented-1"}',
+    ]
+    reply = await Helpdesk(deps).ask(QUESTION, employee="E102")
+    assert reply.status == "partial" and reply.record.remaining == 12
+    assert not reply.sources and "reason=invalid_selection" in caplog.text
+    assert "invented-1" not in caplog.text and QUESTION not in caplog.text
+
+
 async def test_must_select_a_retrieved_section(deps):
     from app.model import InvalidSelection
 
@@ -198,11 +208,9 @@ def test_record_units_do_not_filter_an_unrelated_procedure():
     models = object.__new__(LocalModels)
     models.classify = Mock(return_value=IntentScores(0.12, 0.92))
     for usage in ("how many days did I take", "show days I've used"):
-        plan = models.plan(f"Where can I book time off and {usage}?", True, True)
+        plan = models.plan(f"Where can I book time off and {usage}?", True)
         assert plan.query == "Where can I book time off"
-    plan = models.plan(
-        "My leave balance and how many weeks can I transfer?", True, True
-    )
+    plan = models.plan("My leave balance and how many weeks can I transfer?", True)
     assert plan.query == "how many weeks can I transfer"
 
 
@@ -240,7 +248,7 @@ async def test_native_retrieval_and_mcp_with_mocked_decisions(monkeypatch):
 
     monkeypatch.setattr(provider, "generate", generate)
     models = LocalModels(root)
-    desk = Helpdesk(Dependencies(provider, local=models, separate_policy=True))
+    desk = Helpdesk(Dependencies(provider, local=models))
     for question, expected in [
         (
             "How much leave have I taken and how many unused days may I transfer to next year?",
@@ -259,6 +267,4 @@ async def test_native_retrieval_and_mcp_with_mocked_decisions(monkeypatch):
         assert reply.status == "answered" and reply.tool_calls == 1
         assert reply.sources[0].section_id == expected
         assert reply.sources[0].excerpt in reply.answer
-    assert not models.plan(
-        "My leave balance plus my days used, please.", True, True
-    ).search
+    assert not models.plan("My leave balance plus my days used, please.", True).search

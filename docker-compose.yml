@@ -10,7 +10,6 @@ x-runtime: &runtime
   POLICY_PASSWORD: ${POLICY_PASSWORD:-demo_policy}
   LEAVE_PASSWORD: ${LEAVE_PASSWORD:-demo_leave}
   MODEL_DIR: /models
-  ROUTING_VERSION: ${ROUTING_VERSION:-c}
   HF_HOME: /models/hf
   OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen3:4b}
   OLLAMA_URL: http://ollama:11434

@@ -30,10 +30,9 @@ if TYPE_CHECKING:
 @dataclass
 class Dependencies:
     provider: ModelProvider
+    local: "LocalModels"
     search: Callable = search
     leave: Callable = get_my_leave
-    local: "LocalModels | None" = None
-    separate_policy: bool = False
 
 
 class State(TypedDict, total=False):
@@ -79,15 +78,6 @@ def routing_failure(exc: Exception) -> str:
     return "provider_error"
 
 
-# Additional evidence checks for the small, approved handbook.
-TOPICS = {
-    "leave-1": r"apply|request|approv|book|time off",
-    "leave-2": r"carry|carried|roll|unused|next year|save",
-    "accounts-1": r"password|sign.in",
-    "hardware-1": r"laptop|notebook",
-    "vpn-1": r"vpn|virtual private network",
-}
-
 MONEY = re.compile(
     r"[$₹€£]|\b(?:cash|money|monetary|payouts?|pay[ -]?outs?|compensation|"
     r"encashment|worth|price|costs?|fees?|rupees?|dollars?|inr|usd)\b",
@@ -131,34 +121,12 @@ def asks_for_guidance(question: str) -> bool:
 
 async def candidates_for(deps, question):
     hits = await asyncio.to_thread(deps.search, question)
-    if deps.local is not None:
-        # The local reranker replaces handbook-specific topic rules.
-        return [
-            h
-            for h in hits
-            if isinstance(h, Passage)
-            and safe_passage(h)
-            and (not deps.separate_policy or compatible_units(question, h.text))
-        ]
-    # A similar topic alone cannot establish a specific benefit or condition.
-    qualifiers = re.findall(
-        r"\b(?:licen[cs]e|reimburs|allowance|expir|parental|salary|refund)",
-        question.casefold(),
-    )
-    # Similarity to a benefit policy alone cannot establish its monetary value.
-    needs_money = MONEY.search(question)
     return [
         h
         for h in hits
         if isinstance(h, Passage)
-        and h.score >= 0.62
-        and all(term in (h.heading + " " + h.text).casefold() for term in qualifiers)
-        and (not needs_money or MONEY.search(h.text))
-        and (
-            h.section_id not in TOPICS
-            or re.search(TOPICS[h.section_id], question, re.I)
-        )
         and safe_passage(h)
+        and compatible_units(question, h.text)
     ]
 
 
@@ -177,9 +145,7 @@ async def local_stage(name, fn, *args):
             if run:
                 run["inputs"] = {"query": tracing.filtered(args[0])}
                 if name == "deberta":
-                    run["inputs"].update(
-                        personal_request=args[1], separate_policy=args[2]
-                    )
+                    run["inputs"]["personal_request"] = args[1]
                 else:
                     run["inputs"]["documents"] = tracing.documents(args[1])
                     if len(args) > 2:
@@ -230,32 +196,16 @@ def build_graph(deps: Dependencies):
         passage = None
         # Only prefetch public handbook content. Employee reads still require
         # both the server-side permission check and an appropriate model route.
-        plan = None
-        if deps.local is not None:
-            try:
-                plan = await local_stage(
-                    "deberta", deps.local.plan, q, s["permitted"], deps.separate_policy
-                )
-            except Exception:
-                logging.getLogger("helpdesk").warning(
-                    "Local intent classification failed"
-                )
-                return {"reply": unavailable()}
-            allow_mixed = lookup = plan.search
-        else:
-            policy_hint = any(
-                re.search(pattern, q, re.I) for pattern in TOPICS.values()
-            ) or re.search(
-                r"\b(policy|policies|benefits?|allowance|reimbursement)\b", q, re.I
-            )
-            separate_request = re.search(r"(?i)\b(?:and|also|plus)\b|[?;]\s*\w", q)
-            allow_mixed = bool(policy_hint or separate_request)
-            lookup = allow_mixed or guidance
-        if lookup:
+        try:
+            plan = await local_stage("deberta", deps.local.plan, q, s["permitted"])
+        except Exception:
+            logging.getLogger("helpdesk").warning("Local intent classification failed")
+            return {"reply": unavailable()}
+        if plan.search:
             started = perf_counter()
             try:
                 with tracing.span("policy_search"):
-                    query = plan.query if plan else q
+                    query = plan.search_query(q)
                     run = tracing.step()
                     if run:
                         run["inputs"] = {"query": tracing.filtered(query)}
@@ -269,11 +219,11 @@ def build_graph(deps: Dependencies):
                 search_failed = True
             finally:
                 tracing.mark("policy_search", started)
-        if plan and candidates:
+        if candidates:
             try:
-                if deps.separate_policy and plan.query != q:
+                if plan.query != q:
                     candidates = await local_stage(
-                        "minilm", deps.local.contextual, plan.query, candidates, q
+                        "minilm", deps.local.contextual, query, candidates, q
                     )
                 else:
                     candidates = await local_stage(
@@ -283,39 +233,15 @@ def build_graph(deps: Dependencies):
                 logging.getLogger("helpdesk").warning("Local relevance scoring failed")
                 candidates = []
                 search_failed = True
-        separate = plan is not None and deps.separate_policy
-        guidance_request = guidance or (plan and plan.policy and not s["permitted"])
-        policy_only = separate and bool(candidates) and guidance_request
+        policy_only = bool(candidates) and (
+            guidance or (plan.policy and not s["permitted"])
+        )
         attempts = int(not policy_only)
         started = perf_counter()
         try:
             if policy_only:
                 # This path can only cite a policy. No record read is permitted.
                 intent = Intent.policy
-            elif separate:
-                intent = Intent(await deps.provider.classify(q))
-            elif plan and s["permitted"]:
-                # The provider sees the whole sanitized request for authorization
-                # and the isolated clause for evidence selection. No employee rows.
-                decision = await deps.provider.plan_leave(q, plan.query, candidates)
-                intent = Intent(decision.route)
-                passage = next(
-                    (p for p in candidates if p.section_id == decision.section_id), None
-                )
-            elif guidance_request and candidates:
-                # Ask only whether a passage answers the question. A procedure
-                # request does not itself authorize a ticket or employee read.
-                selected = await deps.provider.select_section(q, candidates)
-                passage = next(
-                    (p for p in candidates if p.section_id == selected), None
-                )
-                intent = Intent.policy
-            elif candidates:
-                decision = await deps.provider.classify_with_evidence(q, candidates)
-                intent = Intent(decision.route)
-                passage = next(
-                    (p for p in candidates if p.section_id == decision.section_id), None
-                )
             else:
                 intent = Intent(await deps.provider.classify(q))
         except Exception as exc:
@@ -340,15 +266,11 @@ def build_graph(deps: Dependencies):
                 )
             }
         # A mixed prediction alone is insufficient evidence of a second request.
-        if intent == Intent.mixed and not allow_mixed:
+        if intent == Intent.mixed and not plan.search:
             intent = Intent.leave
-        if (
-            separate
-            and candidates
-            and (
-                intent in (Intent.policy, Intent.mixed)
-                or (intent == Intent.leave and plan.query != q)
-            )
+        if candidates and (
+            intent in (Intent.policy, Intent.mixed)
+            or (intent == Intent.leave and plan.query != q)
         ):
             started = perf_counter()
             try:

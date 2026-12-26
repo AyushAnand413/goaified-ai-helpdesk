@@ -71,10 +71,10 @@ def test_reject_inconsistent_monthly_usage():
         ),
     ],
 )
-async def test_monthly_mcp(question, status, fact, calls):
+async def test_monthly_mcp(local_models, question, status, fact, calls):
     provider = AsyncMock()
     provider.classify.return_value = Intent.leave
-    desk = Helpdesk(Dependencies(provider, search=Mock(return_value=[])))
+    desk = Helpdesk(Dependencies(provider, local_models, search=Mock(return_value=[])))
     reply = await desk.ask(question, employee="E102")
     assert (reply.status, reply.tool_calls) == (status, calls)
     assert fact in reply.answer

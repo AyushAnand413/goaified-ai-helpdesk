@@ -17,13 +17,13 @@ async def test_candidate_schema_and_fenced_json(provider, monkeypatch):
     model = get_provider(Settings(llm_provider=provider, gemini_api_key="offline"))
     hits = list(read_policies(Path("data/policies")).values())[:2]
     expected = hits[-1].section_id
-    decision = json.dumps({"route": "mixed", "section_id": expected})
+    decision = json.dumps({"requested_fact": "rule", "section_id": expected})
     generate = AsyncMock(return_value=f"```json\n{decision}\n```")
     monkeypatch.setattr(model, "generate", generate)
-    result = await model.classify_with_evidence(
-        "What remains of my leave and what rules apply?", hits
+    result = await model.select_policy(
+        "what rules apply?", "What remains of my leave and what rules apply?", hits
     )
-    assert result.route == "mixed" and result.section_id == expected
+    assert result == expected
     options = generate.await_args.args[2]["properties"]["section_id"]["anyOf"]
     assert next(o for o in options if o["type"] == "string")["enum"] == [
         h.section_id for h in hits
@@ -34,7 +34,7 @@ async def test_candidate_schema_and_fenced_json(provider, monkeypatch):
 @pytest.mark.parametrize(
     ("output", "reason"),
     [
-        ('{"route":"mixed","section_id":"invented"}', "invalid_selection"),
+        ('{"route":"mixed","section_id":"invented"}', "invalid_response"),
         ('{"route":"admin","section_id":null}', "invalid_response"),
         ('prefix {"route":"mixed","section_id":null}', "invalid_response"),
         (None, "invalid_response"),
@@ -43,7 +43,7 @@ async def test_candidate_schema_and_fenced_json(provider, monkeypatch):
     ],
 )
 async def test_failed_routing_is_private_and_diagnosable(
-    output, reason, caplog, monkeypatch
+    local_models, output, reason, caplog, monkeypatch
 ):
     model = get_provider(Settings(llm_provider="ollama"))
 
@@ -55,7 +55,9 @@ async def test_failed_routing_is_private_and_diagnosable(
     monkeypatch.setattr(model, "generate", generate)
     leave = AsyncMock()
     policies = read_policies(Path("data/policies"))
-    desk = Helpdesk(Dependencies(model, lambda _: list(policies.values()), leave))
+    desk = Helpdesk(
+        Dependencies(model, local_models, lambda _: list(policies.values()), leave)
+    )
     reply = await desk.ask(
         "What's my vacation balance and can unused days roll over?", employee="E102"
     )
@@ -91,18 +93,24 @@ async def test_failed_routing_is_private_and_diagnosable(
         ),
     ],
 )
-async def test_new_mixed_questions(question, expected, monkeypatch):
+async def test_new_mixed_questions(question, expected, monkeypatch, cpu_models):
     model = get_provider(Settings(llm_provider="ollama"))
 
     async def generate(instruction, data, schema):
         # Simulate model output only. The database determines rank and content.
+        if "route" in schema["properties"]:
+            return '{"route":"mixed"}'
         candidates = json.loads(data)["candidates"]
-        return json.dumps({"route": "mixed", "section_id": next(iter(candidates))})
+        return json.dumps(
+            {"requested_fact": "policy", "section_id": next(iter(candidates))}
+        )
 
     send = AsyncMock(side_effect=generate)
     monkeypatch.setattr(model, "generate", send)
-    reply = await Helpdesk(Dependencies(model)).ask(question, employee="E102")
+    reply = await Helpdesk(Dependencies(model, cpu_models)).ask(
+        question, employee="E102"
+    )
     assert reply.status == "answered" and reply.record.remaining == 7
     assert reply.tool_calls == 1 and reply.sources[0].section_id == expected
     assert reply.sources[0].excerpt in reply.answer
-    send.assert_awaited_once()
+    assert send.await_count == 2

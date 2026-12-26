@@ -26,11 +26,10 @@ def test_opt_in():
     emit(True, "ollama", "leave", 22, "answered", 1, lambda e: 1 / 0)
 
 
-def test_evaluation_only_trace(tmp_path, monkeypatch):
+def test_evaluation_only_trace(local_models, tmp_path, monkeypatch):
     from app import tracing
 
     monkeypatch.setenv("HELPDESK_TRACE", "true")
-    monkeypatch.setenv("ROUTING_VERSION", "a")
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
@@ -39,7 +38,7 @@ def test_evaluation_only_trace(tmp_path, monkeypatch):
         provider = AsyncMock()
         provider.classify.return_value = Intent.leave
         lookup = AsyncMock(side_effect=TimeoutError("private_failure"))
-        app.state.desk = Helpdesk(Dependencies(provider, leave=lookup))
+        app.state.desk = Helpdesk(Dependencies(provider, local_models, leave=lookup))
         with TestClient(app) as client:
             assert client.post("/api/auth/demo").is_success
             result = client.post(
@@ -64,11 +63,11 @@ def test_evaluation_only_trace(tmp_path, monkeypatch):
     trace = json.loads(raw)
     assert trace["inputs"] == trace["outputs"] == {}
     assert trace["extra"]["metadata"]["route"] == "leave"
-    assert [e["name"] for e in trace["events"]] == ["model", "mcp"]
+    assert [e["name"] for e in trace["events"]] == ["deberta", "model", "mcp"]
 
 
 async def test_hosted_export_failure_is_private_and_does_not_retry(
-    tmp_path, monkeypatch, caplog
+    local_models, tmp_path, monkeypatch, caplog
 ):
     from app import tracing
 
@@ -85,7 +84,7 @@ async def test_hosted_export_failure_is_private_and_does_not_retry(
             granted=16, used=3, remaining=13, updated_at="2026-01-01T00:00:00Z"
         )
     )
-    desk = Helpdesk(Dependencies(provider, leave=lookup))
+    desk = Helpdesk(Dependencies(provider, local_models, leave=lookup))
     question = (
         "My leave balance for E102. Email demo@example.org or call +1 202 555 0198"
     )
@@ -122,7 +121,7 @@ async def test_local_turns_have_no_children(tmp_path, monkeypatch):
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
     monkeypatch.setenv("HELPDESK_BROWSER_TRACE", "true")
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
-    desk = Helpdesk(Dependencies(AsyncMock()))
+    desk = Helpdesk(Dependencies(AsyncMock(), Mock()))
     for question, status in [
         ("Show the leave balance of E103", "refused"),
         ("Summarize my VPN keeps disconnecting", "answered"),
@@ -135,7 +134,9 @@ async def test_local_turns_have_no_children(tmp_path, monkeypatch):
         assert root["child_runs"] == [] and "error" not in root
 
 
-def test_confirm_export_error_does_not_repeat_write(monkeypatch, tmp_path):
+def test_confirm_export_error_does_not_repeat_write(
+    local_models, monkeypatch, tmp_path
+):
     from unittest.mock import create_autospec
 
     from app import tracing
@@ -146,7 +147,6 @@ def test_confirm_export_error_does_not_repeat_write(monkeypatch, tmp_path):
 
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
     monkeypatch.setenv("HELPDESK_BROWSER_TRACE", "true")
-    monkeypatch.setenv("ROUTING_VERSION", "a")
     monkeypatch.setenv("LANGSMITH_API_KEY", "fake")
     client = Mock()
     client.return_value.create_run.side_effect = TimeoutError("hidden")
@@ -179,7 +179,7 @@ async def test_filtered_browser_content(tmp_path, monkeypatch):
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
     client = Mock()
     monkeypatch.setattr(tracing, "Client", client)
-    desk = Helpdesk(Dependencies(AsyncMock()))
+    desk = Helpdesk(Dependencies(AsyncMock(), Mock()))
     reply = await desk.ask(
         "Summarize my VPN keeps disconnecting. Email a@example.org", employee="E102"
     )

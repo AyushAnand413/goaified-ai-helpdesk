@@ -21,8 +21,11 @@ def setup(monkeypatch, *responses):
     monkeypatch.setenv("HELPDESK_GENERATE", "true")
     provider = get_provider(Settings(llm_provider="ollama"))
     provider.generate = AsyncMock(side_effect=responses)
+    local = Mock()
+    local.plan.side_effect = lambda q, permitted: RetrievalPlan(q, True, True)
+    local.relevant.side_effect = lambda q, hits: hits
     return Dependencies(
-        provider, Mock(return_value=[HIT]), AsyncMock(return_value=RECORD)
+        provider, local, Mock(return_value=[HIT]), AsyncMock(return_value=RECORD)
     )
 
 
@@ -31,7 +34,9 @@ def proposal(text=TEXT, section=HIT.section_id):
 
 
 async def test_policy_generation(monkeypatch):
-    deps = setup(monkeypatch, '{"section_id":"leave-2"}', proposal())
+    deps = setup(
+        monkeypatch, '{"requested_fact":"limit","section_id":"leave-2"}', proposal()
+    )
     reply = await Helpdesk(deps).ask(QUESTION, employee="E102")
     assert reply.answer == TEXT and reply.sources[0].excerpt == HIT.text
     deps.leave.assert_not_called()
@@ -55,23 +60,26 @@ async def test_policy_generation(monkeypatch):
     ],
 )
 async def test_reject(monkeypatch, bad):
-    deps = setup(monkeypatch, '{"section_id":"leave-2"}', bad)
+    deps = setup(monkeypatch, '{"requested_fact":"limit","section_id":"leave-2"}', bad)
     reply = await Helpdesk(deps).ask(QUESTION, employee="E102")
     assert reply.answer == HIT.text and reply.status == "answered"
     assert deps.provider.generate.await_count == 2
 
 
-async def test_mixed_placeholders(monkeypatch):
-    deps = setup(
-        monkeypatch,
-        '{"route":"mixed","section_id":"leave-2"}',
-        proposal("{balance} " + TEXT),
+async def test_default_policy_answer_uses_only_verification(monkeypatch):
+    monkeypatch.delenv("HELPDESK_GENERATE", raising=False)
+    provider = get_provider(Settings(llm_provider="ollama"))
+    provider.generate = AsyncMock(
+        return_value='{"requested_fact":"limit","section_id":"leave-2"}'
     )
-    reply = await Helpdesk(deps).ask(MIXED, employee="E102")
-    assert reply.answer.endswith(TEXT) and "19 days left" in reply.answer
-    assert deps.leave.await_count == 1
-    payload = deps.provider.generate.await_args.args[1]
-    assert all(s not in payload for s in ["E102", "19", "23", "updated_at"])
+    local = Mock()
+    local.plan.return_value = RetrievalPlan(QUESTION, True, True)
+    local.relevant.return_value = [HIT]
+    reply = await Helpdesk(Dependencies(provider, local, search=lambda _: [HIT])).ask(
+        QUESTION, employee="E102"
+    )
+    assert reply.answer == HIT.text and reply.sources[0].excerpt == HIT.text
+    provider.generate.assert_awaited_once()
 
 
 async def test_spent_budget(monkeypatch):
@@ -83,17 +91,22 @@ async def test_spent_budget(monkeypatch):
     deps.local = Mock()
     deps.local.plan.return_value = RetrievalPlan(QUESTION, True, True)
     deps.local.contextual.return_value = [HIT]
-    deps.separate_policy = True
     reply = await Helpdesk(deps).ask(MIXED, employee="E102")
     assert reply.answer.endswith(HIT.text) and reply.record.remaining == 19
     assert deps.provider.generate.await_count == 2
+    for call in deps.provider.generate.await_args_list:
+        assert all(s not in call.args[1] for s in ["E102", "19", "23", "updated_at"])
 
 
 async def test_partial(monkeypatch):
-    deps = setup(monkeypatch, '{"route":"mixed","section_id":"leave-2"}')
+    deps = setup(
+        monkeypatch,
+        '{"route":"mixed"}',
+        '{"requested_fact":"limit","section_id":"leave-2"}',
+    )
     deps.leave.side_effect = TimeoutError
     reply = await Helpdesk(deps).ask(MIXED, employee="E102")
-    assert reply.status == "partial" and deps.provider.generate.await_count == 1
+    assert reply.status == "partial" and deps.provider.generate.await_count == 2
 
 
 async def test_trace_tree(monkeypatch, tmp_path):
@@ -106,13 +119,19 @@ async def test_trace_tree(monkeypatch, tmp_path):
     monkeypatch.setattr(tracing, "Client", client)
     deps = setup(
         monkeypatch,
-        '{"route":"mixed","section_id":"leave-2"}',
+        '{"requested_fact":"limit","section_id":"leave-2"}',
         TimeoutError("hidden_failure"),
     )
-    await Helpdesk(deps).ask(MIXED, employee="E102")
+    await Helpdesk(deps).ask(QUESTION, employee="E102")
     runs = [c.kwargs for c in client.return_value.create_run.call_args_list]
     root, *children = runs
-    assert [r["run_type"] for r in children] == ["retriever", "llm", "tool", "llm"]
+    assert [r["run_type"] for r in children] == [
+        "chain",
+        "retriever",
+        "chain",
+        "llm",
+        "llm",
+    ]
     for child in children:
         assert child["parent_run_id"] == child["trace_id"] == root["id"]
         assert (
@@ -131,7 +150,7 @@ async def test_steps_and_poisoned_passages(monkeypatch):
     source = read_policies(Path("data/policies"))["leave-1"]
     deps = setup(
         monkeypatch,
-        '{"section_id":"leave-1"}',
+        '{"requested_fact":"procedure","section_id":"leave-1"}',
         proposal(source.text.split(".")[0] + ".", "leave-1"),
     )
     deps.search.return_value = [source]
@@ -160,10 +179,6 @@ async def test_policy_trace(monkeypatch, tmp_path):
     deps = setup(
         monkeypatch, '{"requested_fact":"limit","section_id":"leave-2"}', proposal()
     )
-    deps.local = Mock()
-    deps.local.plan.return_value = RetrievalPlan(QUESTION, True, True)
-    deps.local.relevant.return_value = [HIT]
-    deps.separate_policy = True
     reply = await Helpdesk(deps).ask(QUESTION, employee="E102", evaluate=True)
     assert reply.answer == TEXT
     root = json.loads(next(tmp_path.glob("*.json")).read_text())
@@ -195,7 +210,6 @@ async def test_filtered_browser_steps(monkeypatch, tmp_path):
     deps.local = Mock()
     deps.local.plan.return_value = RetrievalPlan(QUESTION, True, True)
     deps.local.contextual.return_value = [HIT]
-    deps.separate_policy = True
     await Helpdesk(deps).ask(MIXED + " Email a@example.org", employee="E102")
     calls = [c.kwargs for c in client.return_value.create_run.call_args_list]
     assert [r["name"] for r in calls] == [

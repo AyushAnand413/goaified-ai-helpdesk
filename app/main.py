@@ -54,13 +54,11 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
     settings.validate_web()
     app = FastAPI(title="HR and IT Helpdesk", lifespan=lifespan)
 
-    deps = Dependencies(get_provider(settings))
-    if settings.routing_version in ("b", "c"):
-        from app.local_models import LocalModels
+    from app.local_models import LocalModels
 
-        deps.local = LocalModels(settings.model_dir)
-        deps.separate_policy = settings.routing_version == "c"
-    app.state.deps = deps
+    app.state.deps = Dependencies(
+        get_provider(settings), LocalModels(settings.model_dir)
+    )
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request, exc):
@@ -218,7 +216,6 @@ def create_app(*, evaluation: bool = False) -> FastAPI:
     @app.get("/health")
     def health(response: Response):
         response.headers["X-Helpdesk-Model"] = settings.model_id
-        response.headers["X-Helpdesk-Routing"] = settings.routing_version
         return {"status": "ok"}
 
     @app.post("/api/voice")

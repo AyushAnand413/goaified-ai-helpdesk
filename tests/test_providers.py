@@ -1,17 +1,17 @@
+from pathlib import Path
+
 import pytest
 
 from app.model import Intent, get_provider
 from app.quota import QuotaError
+from app.retrieval import read_policies
 from app.settings import Settings
 
 
 async def test_default_ollama_sends_separate_route_and_policy_schemas(monkeypatch):
     import json
-    from pathlib import Path
 
     import httpx
-
-    from app.retrieval import read_policies
 
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
     monkeypatch.delenv("OLLAMA_MODEL", raising=False)
@@ -74,7 +74,7 @@ async def test_sarvam_sends_only_routing_data(monkeypatch):
     response = MagicMock()
     response.usage.prompt_tokens = 17
     response.usage.completion_tokens = 6
-    response.choices[0].message.content = '{"route":"mixed","section_id":null}'
+    response.choices[0].message.content = '{"route":"mixed"}'
     complete = AsyncMock(return_value=response)
     sdk.return_value.chat.completions_v2 = complete
     monkeypatch.setattr(sarvamai, "AsyncSarvamAI", sdk)
@@ -82,9 +82,7 @@ async def test_sarvam_sends_only_routing_data(monkeypatch):
     from app import tracing
 
     with tracing.collect(True) as root:
-        result = await provider.classify_with_evidence(
-            "What is my balance and what rules apply?", []
-        )
+        result = await provider.classify("What is my balance and what rules apply?")
     (run,) = root["child_runs"]
     meta = run["extra"]["metadata"]
     assert (
@@ -94,7 +92,7 @@ async def test_sarvam_sends_only_routing_data(monkeypatch):
     assert meta["usage_metadata"] == dict(
         input_tokens=17, output_tokens=6, total_tokens=23
     )
-    assert result.route == Intent.mixed and result.section_id is None
+    assert result == Intent.mixed
     complete.assert_awaited_once()
     args = complete.await_args.kwargs
     assert args["model"] == "sarvam-105b-conversations"
@@ -116,13 +114,14 @@ async def test_contract(mode, monkeypatch):
     output = '{"route":"admin"}'
     with pytest.raises(ValueError):
         await provider.classify("my leave")
+    hits = list(read_policies(Path("data/policies")).values())[:1]
     output = '{"section_id":"fake"}'
     with pytest.raises(ValueError):
-        await provider.select_section("policy", [])
+        await provider.select_policy("policy", "policy", hits)
 
-    output = '{"route":"policy","section_id":"invented"}'
+    output = '{"requested_fact":"policy","section_id":"invented"}'
     with pytest.raises(ValueError, match="Invalid source"):
-        await provider.classify_with_evidence("policy", [])
+        await provider.select_policy("policy", "policy", hits)
 
     async def fail(*args):
         raise TimeoutError

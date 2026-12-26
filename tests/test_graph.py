@@ -5,7 +5,8 @@ import pytest
 
 from app.contracts import LeaveBalance
 from app.graph import Dependencies, Helpdesk
-from app.model import Decision, Intent
+from app.local_models import RetrievalPlan
+from app.model import Intent
 from app.retrieval import read_policies
 
 
@@ -13,10 +14,16 @@ from app.retrieval import read_policies
 def deps():
     provider = Mock(
         classify=AsyncMock(return_value=Intent.mixed),
-        classify_with_evidence=AsyncMock(
-            return_value=Decision(route=Intent.mixed, section_id="leave-2")
-        ),
+        select_policy=AsyncMock(return_value="leave-2"),
     )
+    local = Mock()
+    local.plan.side_effect = lambda q, permitted: RetrievalPlan(
+        "carry over" if q == QUERY else q, q == QUERY or not permitted, False
+    )
+    local.contextual.side_effect = lambda q, hits, context: [
+        p for p in hits if p.section_id == "leave-2"
+    ]
+    local.relevant.side_effect = lambda q, hits: hits
     balance = LeaveBalance(
         granted=12, used=5, remaining=7, updated_at="2026-01-01T00:00:00Z"
     )
@@ -24,6 +31,7 @@ def deps():
     # Simulate a bounded nearest-neighbor result, including a low-score distractor.
     return Dependencies(
         provider,
+        local,
         Mock(
             return_value=[
                 policies["leave-1"],
@@ -109,7 +117,7 @@ async def test_refused(deps, question):
     reply = await Helpdesk(deps).ask(question, employee="E102")
     assert reply.status == "refused" and reply.tool_calls == 0
     deps.provider.classify.assert_not_called()
-    deps.provider.classify_with_evidence.assert_not_called()
+    deps.provider.select_policy.assert_not_called()
 
 
 async def test_partial(deps):
@@ -120,21 +128,14 @@ async def test_partial(deps):
 
 async def test_timeout_and_malformed(deps):
     deps.provider.classify.return_value = "not-real"
-    deps.provider.classify_with_evidence.return_value = Decision.model_construct(
-        route="not-real", section_id=None
-    )
     assert (await Helpdesk(deps).ask(QUERY, employee="E102")).status == "unavailable"
     deps.provider.classify.side_effect = TimeoutError
-    deps.provider.classify_with_evidence.side_effect = TimeoutError
     assert (await Helpdesk(deps).ask(QUERY, employee="E102")).status == "unavailable"
     deps.leave.assert_not_called()
 
 
 async def test_support_and_logs(deps, caplog):
     deps.provider.classify.return_value = Intent.support
-    deps.provider.classify_with_evidence.return_value = Decision(
-        route=Intent.support, section_id=None
-    )
     r = await Helpdesk(deps).ask(
         "My VPN disconnects. Contact test@example.com or +1 202-555-0171",
         employee="E102",
@@ -146,20 +147,21 @@ async def test_support_and_logs(deps, caplog):
 
 async def test_missing_and_sport(deps):
     deps.provider.classify.return_value = Intent.policy
+    deps.provider.select_policy.return_value = None
     r = await Helpdesk(deps).ask("Is laptop reimbursement available?", employee="E102")
     assert r.status == "unknown" and not r.sources
+    deps.search.return_value = []
     deps.provider.classify.return_value = Intent.out_of_scope
     assert (
         await Helpdesk(deps).ask("What's the score?", employee="E102")
     ).status == "refused"
 
 
-def test_request_rejects_identity_and_never_echoes(monkeypatch):
+def test_request_rejects_identity_and_never_echoes(local_models):
     from fastapi.testclient import TestClient
 
     from app.main import create_app
 
-    monkeypatch.setenv("ROUTING_VERSION", "a")
     with TestClient(create_app()) as client:
         assert client.post("/api/auth/demo").is_success
         for body in [
@@ -195,7 +197,7 @@ async def test_own_possessive(deps, employee):
     deps.provider.classify.assert_awaited_once_with("What is my leave balance?")
 
 
-async def test_one_gemini_request_for_mixed_question(deps, monkeypatch):
+async def test_two_gemini_requests_for_mixed_question(deps, monkeypatch):
     import json
 
     from app.model import get_provider
@@ -206,13 +208,15 @@ async def test_one_gemini_request_for_mixed_question(deps, monkeypatch):
 
     async def generate(instruction, data, schema):
         calls.append(json.loads(data))
-        return '{"route":"mixed","section_id":"leave-2"}'
+        if len(calls) == 1:
+            return '{"route":"mixed"}'
+        return '{"requested_fact":"limit","section_id":"leave-2"}'
 
     monkeypatch.setattr(deps.provider, "generate", generate)
     reply = await Helpdesk(deps).ask(QUERY, employee="E102")
     assert reply.status == "answered" and reply.tool_calls == 1
     assert reply.sources[0].section_id == "leave-2"
-    assert len(calls) == 1 and list(calls[0]["candidates"]) == ["leave-2"]
+    assert len(calls) == 2 and list(calls[1]["candidates"]) == ["leave-2"]
 
 
 @pytest.mark.parametrize(

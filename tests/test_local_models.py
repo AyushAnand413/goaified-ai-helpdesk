@@ -5,13 +5,12 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi.testclient import TestClient
 
 from app.contracts import LeaveBalance
 from app.graph import Dependencies, Helpdesk
 from app.local_models import DEBERTA, MINILM, IntentScores, LocalModels, RetrievalPlan
 from app.main import create_app
-from app.model import Decision, Intent, get_provider
+from app.model import Intent, get_provider
 from app.retrieval import read_policies
 from app.settings import Settings
 
@@ -20,14 +19,14 @@ from app.settings import Settings
 def deps():
     provider = AsyncMock()
     local = Mock()
-    local.plan.return_value = RetrievalPlan("workplace procedure", True, True)
+    local.plan.side_effect = lambda q, permitted: RetrievalPlan(q, True, True)
     hits = list(read_policies(Path("data/policies")).values())
     local.relevant.side_effect = lambda q, passages: passages[:1]
     balance = LeaveBalance(
         granted=22, used=8, remaining=14, updated_at="2026-02-01T00:00:00Z"
     )
     return Dependencies(
-        provider, Mock(return_value=hits[:3]), AsyncMock(return_value=balance), local
+        provider, local, Mock(return_value=hits[:3]), AsyncMock(return_value=balance)
     )
 
 
@@ -40,20 +39,18 @@ async def test_block_before_local_inference(deps):
 
 
 async def test_classifier_cannot_authorize_employee_lookup(deps):
-    deps.provider.classify_with_evidence.return_value = Decision(
-        route=Intent.leave, section_id=None
-    )
-    deps.local.plan.return_value = RetrievalPlan("personal file", True, False)
+    deps.provider.classify.return_value = Intent.leave
+    deps.local.plan.side_effect = None
+    deps.local.plan.return_value = RetrievalPlan("Personal file", True, False)
     reply = await Helpdesk(deps).ask("Personal file", employee="E102")
     assert reply.status == "unknown"
     deps.leave.assert_not_called()
 
 
 async def test_two_fields_one_record_no_search(deps):
+    deps.local.plan.side_effect = None
     deps.local.plan.return_value = RetrievalPlan("balance", False, False)
-    deps.provider.plan_leave.return_value = Decision(
-        route=Intent.mixed, section_id=None
-    )
+    deps.provider.classify.return_value = Intent.mixed
     answer = await Helpdesk(deps).ask(
         "My annual leave used and remaining, please.", employee="E102"
     )
@@ -72,7 +69,7 @@ async def test_reranker_can_reject_every_passage(deps):
         "How much time is allowed for relocation?", employee="E102"
     )
     assert reply.status == "unknown" and not reply.sources
-    deps.provider.select_section.assert_not_called()
+    deps.provider.select_policy.assert_not_called()
     deps.leave.assert_not_called()
 
 
@@ -94,8 +91,16 @@ async def test_mixed_only_sends_ranked_handbook_and_redacted_request(deps, monke
     model = get_provider(Settings(llm_provider="ollama"))
     deps.provider = model
     allowed = deps.search.return_value[0]
+    deps.local.plan.side_effect = None
+    deps.local.plan.return_value = RetrievalPlan("workplace procedure", True, True)
+    deps.local.contextual.side_effect = lambda q, hits, context: hits[:1]
     generate = AsyncMock(
-        return_value=json.dumps({"route": "mixed", "section_id": allowed.section_id})
+        side_effect=[
+            '{"route":"mixed"}',
+            json.dumps(
+                {"requested_fact": "procedure", "section_id": allowed.section_id}
+            ),
+        ]
     )
     monkeypatch.setattr(model, "generate", generate)
     reply = await Helpdesk(deps).ask(
@@ -105,7 +110,7 @@ async def test_mixed_only_sends_ranked_handbook_and_redacted_request(deps, monke
     assert (
         reply.status == "answered" and reply.sources[0].section_id == allowed.section_id
     )
-    assert reply.record.remaining == 14 and generate.await_count == 1
+    assert reply.record.remaining == 14 and generate.await_count == 2
     data = json.loads(generate.await_args.args[1])
     assert list(data["candidates"]) == [allowed.section_id]
     assert "sample.test" not in str(data) + str(deps.local.mock_calls)
@@ -125,16 +130,11 @@ def test_plan_differentiates_sources_without_authorizing_reads(monkeypatch):
     assert plan.search and plan.query == "how can I use the cafeteria"
 
 
-@pytest.mark.parametrize("version", ["b", "c"])
-def test_local_routing_is_explicit_and_offline(monkeypatch, tmp_path, version):
-    monkeypatch.setenv("ROUTING_VERSION", version)
+def test_missing_routing_weights_fail_startup(monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_PROVIDER", "ollama")
     monkeypatch.setenv("MODEL_DIR", str(tmp_path))
     with pytest.raises(RuntimeError, match="Missing local routing weights"):
         create_app()
-    monkeypatch.setattr("app.local_models.LocalModels", Mock())
-    with TestClient(create_app()) as client:
-        assert client.get("/health").headers["X-Helpdesk-Routing"] == version
 
 
 def test_cached_cpu_models_on_independent_examples():
@@ -154,3 +154,22 @@ def test_cached_cpu_models_on_independent_examples():
         docs["leave-1"]
     ]
     assert not models.relevant("Where is the nearest lighthouse?", hits)
+
+
+@pytest.mark.parametrize(
+    "clause", ["can I move my days forward", "how do I request more"]
+)
+def test_omitted_leave_subject_is_only_added_to_search(clause):
+    plan = RetrievalPlan(clause, True, True)
+    assert (
+        plan.search_query(f"My leave balance and {clause}?")
+        == f"annual leave: {clause}"
+    )
+    assert plan.query == clause
+    assert plan.search_query(clause) == clause
+
+
+def test_independent_it_procedure_keeps_its_own_subject():
+    clause = "where do I request more laptop storage"
+    plan = RetrievalPlan(clause, True, True)
+    assert plan.search_query(f"My leave balance and {clause}?") == clause

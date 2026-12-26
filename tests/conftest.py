@@ -41,3 +41,25 @@ def isolated_db(monkeypatch):
             yield
         finally:
             admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+
+
+@pytest.fixture
+def local_models(monkeypatch):
+    """Keep HTTP and graph unit tests independent of downloaded weights."""
+    from unittest.mock import Mock
+
+    from app.local_models import LocalModels, RetrievalPlan
+
+    local = Mock(spec=LocalModels)
+    local.plan.side_effect = lambda q, permitted: RetrievalPlan(q, not permitted, False)
+    local.relevant.side_effect = lambda q, hits: hits
+    monkeypatch.setattr("app.local_models.LocalModels", lambda root: local)
+    return local
+
+
+@pytest.fixture(scope="session")
+def cpu_models():
+    from app.local_models import LocalModels
+    from app.settings import Settings
+
+    return LocalModels(Settings().model_dir)

@@ -45,8 +45,7 @@ def test_silent_or_long():
     assert len(decode(wav(30, b"\x00\x10"))) == 30 * 16000
 
 
-def test_rejected_upload(monkeypatch):
-    monkeypatch.setenv("ROUTING_VERSION", "a")
+def test_rejected_upload(local_models):
     with TestClient(create_app()) as client:
         assert client.post("/api/auth/demo").is_success
         for data, mime, status in [

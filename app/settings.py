@@ -14,7 +14,6 @@ class Settings(BaseSettings):
     ollama_model: str = "qwen3:4b"
     whisper_model: str = "base.en"
     model_dir: Path = Path("models")
-    routing_version: Literal["a", "b", "c"] = "c"
     gemini_model: Literal["gemini-3.5-flash-lite"] = "gemini-3.5-flash-lite"
     gemini_api_key: SecretStr = SecretStr("")
     sarvam_api_key: SecretStr = SecretStr("")

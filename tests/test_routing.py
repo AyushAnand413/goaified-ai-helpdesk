@@ -11,14 +11,13 @@ from app.retrieval import read_policies, search
 
 
 @pytest.fixture
-def deps():
+def deps(local_models):
     # Reproduce ambiguous route predictions without making provider requests.
     model = Mock(
         classify=AsyncMock(return_value=Intent.unsafe),
-        classify_with_evidence=AsyncMock(side_effect=AssertionError("ambiguous route")),
-        select_section=AsyncMock(return_value=None),
+        select_policy=AsyncMock(return_value=None),
     )
-    return Dependencies(model, Mock(return_value=[]), AsyncMock())
+    return Dependencies(model, local_models, Mock(return_value=[]), AsyncMock())
 
 
 async def test_new_policy_follows_evidence_without_a_route_mapping(deps):
@@ -31,19 +30,19 @@ async def test_new_policy_follows_evidence_without_a_route_mapping(deps):
         )
     )
     deps.search.return_value = [passage]
-    deps.provider.select_section.return_value = "travel-8"
+    deps.provider.select_policy.return_value = "travel-8"
     question = "Where can I book a train for a work trip?"
     response = await Helpdesk(deps).ask(question, employee="E102")
     assert response.status == "answered" and response.answer == passage.text
     assert response.sources[0].section_id == "travel-8"
-    deps.provider.select_section.assert_awaited_once_with(question, [passage])
+    deps.provider.select_policy.assert_awaited_once_with(question, question, [passage])
     deps.leave.assert_not_called()
 
 
 @pytest.mark.parametrize("selection", [None, "not-in-results"])
 async def test_no_automatic_answer_from_similarity(deps, selection):
     deps.search.return_value = list(read_policies(Path("data/policies")).values())
-    deps.provider.select_section.return_value = selection
+    deps.provider.select_policy.return_value = selection
     result = await Helpdesk(deps).ask(
         "What is the warranty period for a laptop?", employee="E102"
     )
@@ -118,7 +117,7 @@ async def test_summary_extracts_symptom_locally(deps, text, expected):
     assert not reply.ticket_draft and not reply.sources and not reply.tool_calls
     deps.search.assert_not_called()
     deps.provider.classify.assert_not_called()
-    deps.provider.classify_with_evidence.assert_not_called()
+    deps.provider.select_policy.assert_not_called()
 
 
 async def test_summary_does_not_copy_untrusted_tail(deps):
@@ -170,9 +169,11 @@ async def test_summary_is_no_guard_bypass(deps, question):
 async def test_paraphrased_guidance_real_index(deps, question, section):
     # Use the real index. Simulate only the provider selecting the first hit.
     deps.search = search
-    deps.provider.select_section.side_effect = lambda q, hits: hits[0].section_id
+    deps.provider.select_policy.side_effect = lambda q, context, hits: (
+        hits[0].section_id
+    )
     reply = await Helpdesk(deps).ask(question, employee="E102")
     assert reply.status == "answered" and reply.sources[0].section_id == section
     assert reply.answer == read_policies(Path("data/policies"))[section].text
     assert reply.tool_calls == 0
-    deps.provider.select_section.assert_awaited_once()
+    deps.provider.select_policy.assert_awaited_once()

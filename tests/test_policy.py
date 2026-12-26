@@ -67,5 +67,5 @@ async def test_expanded_handbook(question, source):
 
     from app.graph import Dependencies, candidates_for
 
-    sections = await candidates_for(Dependencies(Mock()), question)
+    sections = await candidates_for(Dependencies(Mock(), Mock()), question)
     assert source in [p.section_id for p in sections]

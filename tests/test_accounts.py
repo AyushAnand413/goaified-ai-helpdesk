@@ -12,14 +12,15 @@ from app.model import Intent
 
 
 @pytest.fixture
-def app(monkeypatch):
-    monkeypatch.setenv("ROUTING_VERSION", "a")
+def app(local_models, monkeypatch):
     monkeypatch.setenv("LLM_PROVIDER", "sarvam")
     monkeypatch.setenv("SARVAM_API_KEY", "offline")
     instance = create_app()
     model = AsyncMock()
     model.classify.return_value = Intent.leave
-    instance.state.desk = Helpdesk(Dependencies(model, search=lambda q: []))
+    instance.state.desk = Helpdesk(
+        Dependencies(model, local_models, search=lambda q: [])
+    )
     return instance
 
 

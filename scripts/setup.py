@@ -28,14 +28,12 @@ def main():
     from fastembed import TextEmbedding
     from faster_whisper import WhisperModel
 
+    from app.local_models import prepare_models
     from scripts.database import initialize
 
     initialize()
     settings = Settings()
-    if settings.routing_version in ("b", "c"):
-        from app.local_models import prepare_models
-
-        prepare_models(settings.model_dir)
+    prepare_models(settings.model_dir)
     if settings.llm_provider == "ollama":
         ensure_ollama(settings)
     print("Preparing", EMBEDDING)

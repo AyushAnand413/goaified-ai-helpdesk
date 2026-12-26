@@ -116,6 +116,16 @@ class RetrievalPlan:
     search: bool
     policy: bool
 
+    def search_query(self, question: str) -> str:
+        """Restore an omitted leave subject for retrieval only."""
+        if self.query != question and re.search(
+            r"(?i)\b(?:apply|request|ask|book) (?:for )?more$|"
+            r"\b(?:roll|carry|transfer|save|move) (?:my )?(?:unused )?days?\b",
+            self.query,
+        ):
+            return f"annual leave: {self.query}"
+        return self.query
+
 
 def split_request(question: str) -> list[str]:
     """Keep boundaries as candidate splits only. A conjunction is not an intent."""
@@ -143,9 +153,7 @@ class LocalModels:
         self.classifier = PairEncoder(DEBERTA, root)
         self.reranker = PairEncoder(MINILM, root)
 
-    def classify(
-        self, question: str, *, check_permissions: bool = False
-    ) -> IntentScores:
+    def classify(self, question: str, *, include_limits: bool = False) -> IntentScores:
         # Distinct hypotheses also cover fragments that omit the subject.
         record = (
             "This is about a leave balance.",
@@ -156,7 +164,7 @@ class LocalModels:
             "This question is about a rule or procedure.",
             "This is a request for instructions.",
         )
-        if check_permissions:
+        if include_limits:
             # A quantity can be a policy limit even when it sounds like a balance.
             guidance += ("This question asks what is allowed.",)
         hypotheses = record + guidance
@@ -180,9 +188,7 @@ class LocalModels:
             )
         return result
 
-    def plan(
-        self, question: str, permitted: bool, check_permissions: bool = False
-    ) -> RetrievalPlan:
+    def plan(self, question: str, permitted: bool) -> RetrievalPlan:
         scores = self.classify(question)
         if not permitted:
             # Classifier scores never grant permission to read an employee row.
@@ -192,14 +198,11 @@ class LocalModels:
         # An authorized request can omit the noun in a follow-up clause.
         # Keep units in a personal usage question out of policy filtering.
         def record_clause(part: str) -> bool:
-            return personal(part) or (
-                check_permissions
-                and bool(
-                    re.search(
-                        r"(?i)\bdays?\s+(?:have I (?:already )?(?:taken|used)|"
-                        r"did I (?:take|use)|I(?:'ve| have)? (?:used|taken))\b",
-                        part,
-                    )
+            return personal(part) or bool(
+                re.search(
+                    r"(?i)\bdays?\s+(?:have I (?:already )?(?:taken|used)|"
+                    r"did I (?:take|use)|I(?:'ve| have)? (?:used|taken))\b",
+                    part,
                 )
             )
 
@@ -208,8 +211,8 @@ class LocalModels:
             policy_parts = [
                 p
                 for p in others
-                if (check_permissions and independent_question(p))
-                or not self.classify(p, check_permissions=check_permissions).record_only
+                if independent_question(p)
+                or not self.classify(p, include_limits=True).record_only
             ]
             if policy_parts:
                 return RetrievalPlan(" ".join(policy_parts), True, True)
