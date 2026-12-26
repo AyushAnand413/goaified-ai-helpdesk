@@ -321,3 +321,15 @@ def test_refused_questions_are_masked_in_reply_and_history(
         saved = client.get("/api/history").json()["conversations"][0]
         assert saved["turns"][0]["display_question"] == expected
         assert saved["title"] == "Request declined"
+
+
+def test_profile_rounding_never_exceeds_session_length(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.accounts import SESSION_SECONDS, Session
+    from app.history import Workspace
+
+    now = 40000.002
+    monkeypatch.setattr("app.accounts.time", SimpleNamespace(monotonic=lambda: now))
+    session = Session("E102", now + SESSION_SECONDS, True, Workspace())
+    assert session.profile()["remaining_seconds"] == SESSION_SECONDS
