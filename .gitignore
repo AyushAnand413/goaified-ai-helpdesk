@@ -96,6 +96,7 @@ screenshots/
 *.flac
 *.mp4
 *.png
+!/assets/deskmate.png
 *.jpg
 *.jpeg
 *.webp
