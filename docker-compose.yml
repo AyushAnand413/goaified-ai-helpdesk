@@ -1,0 +1,59 @@
+x-app: &app
+  build: .
+  image: ${COMPOSE_PROJECT_NAME:-goaified}-helpdesk:local
+  volumes:
+    - models:/models
+
+x-runtime: &runtime
+  PGHOST: db
+  PGDATABASE: helpdesk
+  POLICY_PASSWORD: ${POLICY_PASSWORD:-demo_policy}
+  LEAVE_PASSWORD: ${LEAVE_PASSWORD:-demo_leave}
+  MODEL_DIR: /models
+  HF_HOME: /models/hf
+  WHISPER_MODEL: base.en
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: helpdesk
+      POSTGRES_PASSWORD: ${OWNER_PASSWORD:-demo_owner}
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "helpdesk", "-h", "localhost"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  setup:
+    <<: *app
+    environment:
+      <<: *runtime
+      OWNER_PASSWORD: ${OWNER_PASSWORD:-demo_owner}
+    command: uv run python -m scripts.setup
+    depends_on:
+      db:
+        condition: service_healthy
+  web:
+    <<: *app
+    environment:
+      <<: *runtime
+      LLM_PROVIDER: sarvam
+      SARVAM_API_KEY: ${SARVAM_API_KEY:-}
+      HF_HUB_OFFLINE: "1"
+      HELPDESK_TRACE: ${HELPDESK_TRACE:-false}
+      HELPDESK_BROWSER_TRACE: ${HELPDESK_BROWSER_TRACE:-false}
+      HELPDESK_TRACE_CONTENT: ${HELPDESK_TRACE_CONTENT:-false}
+      HELPDESK_GENERATE: ${HELPDESK_GENERATE:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-goaified-demo}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-8000}:8000"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+
+volumes:
+  database:
+  models:
