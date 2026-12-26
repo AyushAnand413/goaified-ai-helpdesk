@@ -11,6 +11,8 @@ def account_dir(tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def isolate_accounts(monkeypatch, account_dir):
+    monkeypatch.setenv("SARVAM_API_KEY", "offline")
+    monkeypatch.setenv("GEMINI_API_KEY", "offline")
     monkeypatch.setattr("app.main.ACCOUNT_DIR", account_dir)
 
 

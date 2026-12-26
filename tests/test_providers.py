@@ -3,33 +3,23 @@ from pathlib import Path
 import pytest
 
 from app.model import Intent, get_provider
-from app.quota import QuotaError
 from app.retrieval import read_policies
 from app.settings import Settings
 
 
-async def test_default_ollama_sends_separate_route_and_policy_schemas(monkeypatch):
+async def test_default_provider_sends_separate_route_and_policy_schemas(monkeypatch):
     import json
 
-    import httpx
-
     monkeypatch.delenv("LLM_PROVIDER", raising=False)
-    monkeypatch.delenv("OLLAMA_MODEL", raising=False)
-    model = get_provider(Settings(ollama_url="http://ollama:11434"))
+    model = get_provider(Settings())
     hit = next(iter(read_policies(Path("data/policies")).values()))
     messages = []
 
-    async def post(client, url, *, json):
-        assert str(client.base_url.join(url)) == "http://ollama:11434/api/chat"
-        assert json["model"] == "qwen3:4b" and not json["stream"] and not json["think"]
-        messages.append(json)
-        return httpx.Response(
-            200,
-            request=httpx.Request("POST", client.base_url.join(url)),
-            json={"message": {"content": next(replies)}},
-        )
+    async def generate(instruction, data, schema):
+        messages.append((json.loads(data), schema))
+        return next(replies)
 
-    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(model, "generate", generate)
     replies = iter(
         [
             '{"route":"mixed"}',
@@ -47,11 +37,11 @@ async def test_default_ollama_sends_separate_route_and_policy_schemas(monkeypatc
         await model.select_policy("explain this policy", question, [hit])
         == hit.section_id
     )
-    assert [list(m["format"]["properties"]) for m in messages] == [
+    assert [list(m[1]["properties"]) for m in messages] == [
         ["route"],
         ["requested_fact", "section_id"],
     ]
-    evidence = json.loads(messages[1]["messages"][1]["content"])["candidates"]
+    evidence = messages[1][0]["candidates"]
     assert evidence[hit.section_id].endswith(hit.text)
 
 
@@ -101,7 +91,7 @@ async def test_sarvam_sends_only_routing_data(monkeypatch):
     assert [msg["role"] for msg in args["messages"]] == ["system", "user"]
 
 
-@pytest.mark.parametrize("mode", ["gemini", "ollama"])
+@pytest.mark.parametrize("mode", ["gemini", "sarvam"])
 async def test_contract(mode, monkeypatch):
     provider = get_provider(Settings(llm_provider=mode, gemini_api_key="fake"))
 
@@ -131,47 +121,22 @@ async def test_contract(mode, monkeypatch):
         await provider.classify("leave")
 
 
-async def test_no_dispatch(tmp_path):
-    provider = get_provider(
-        Settings(llm_provider="gemini", gemini_api_key="fake", gemini_verified_date="")
-    )
-    provider.ledger.path = tmp_path / "ledger"
-    from app import tracing
+async def test_gemini_rate_limit_is_not_retried(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
 
-    with tracing.collect(True) as root, pytest.raises(QuotaError):
-        await provider.classify("leave")
-    assert (
-        not root["child_runs"] and root["extra"]["metadata"]["response_path"] == "quota"
-    )
+    from google import genai
 
-
-async def test_429_stops_dispatch(tmp_path, monkeypatch):
-    from datetime import datetime
-    from zoneinfo import ZoneInfo
-
-    date = datetime.now(ZoneInfo("America/Los_Angeles")).date().isoformat()
-    provider = get_provider(
-        Settings(
-            llm_provider="gemini",
-            gemini_api_key="fake",
-            gemini_verified_date=date,
-            gemini_external_used="0",
-        )
-    )
-    provider.ledger.path = tmp_path / "ledger"
-    calls = []
-
-    async def fail(*args):
-        calls.append(1)
-        exc = RuntimeError()
-        exc.code = 429
-        raise exc
-
-    monkeypatch.setattr(provider, "_send", fail)
-    for _ in range(2):
-        with pytest.raises(QuotaError):
-            await provider.classify("my leave")
-    assert len(calls) == 1
+    client = MagicMock()
+    sdk = client.return_value.aio.__aenter__.return_value
+    error = RuntimeError()
+    error.code = 429
+    sdk.models.generate_content = AsyncMock(side_effect=error)
+    monkeypatch.setattr(genai, "Client", client)
+    provider = get_provider(Settings(llm_provider="gemini", gemini_api_key="fake"))
+    with pytest.raises(RuntimeError) as caught:
+        await provider.classify("my leave")
+    assert caught.value is error
+    sdk.models.generate_content.assert_awaited_once()
 
 
 async def test_gemini_deadline_covers_observed_latency_without_retries(monkeypatch):
@@ -186,7 +151,7 @@ async def test_gemini_deadline_covers_observed_latency_without_retries(monkeypat
     )
     monkeypatch.setattr(genai, "Client", client)
     provider = get_provider(Settings(llm_provider="gemini", gemini_api_key="fake"))
-    await provider._send("route", "{}", {})
+    await provider.generate("route", "{}", {})
     assert (
         sdk.models.generate_content.await_args.kwargs["model"]
         == "gemini-3.5-flash-lite"

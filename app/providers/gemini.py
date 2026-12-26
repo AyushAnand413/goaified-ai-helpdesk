@@ -1,31 +1,9 @@
-from datetime import UTC, datetime
-
 from app import tracing
 from app.model import ModelProvider
-from app.quota import Ledger, QuotaError
 
 
 class Gemini(ModelProvider):
-    def __init__(self, settings):
-        super().__init__(settings)
-        self.ledger = Ledger(settings)
-
     async def generate(self, instruction, data, schema):
-        purpose = "demo" if self.settings.gemini_demo else "development"
-        try:
-            self.ledger.reserve_request(purpose, datetime.now(UTC))
-        except Exception:
-            tracing.quota_skip()
-            raise
-        try:
-            return await self._send(instruction, data, schema)
-        except Exception as exc:
-            if getattr(exc, "code", None) == 429:
-                self.ledger.block(datetime.now(UTC))
-                raise QuotaError("Check AI Studio before resuming") from None
-            raise
-
-    async def _send(self, instruction, data, schema):
         from google import genai
         from google.genai import types
 

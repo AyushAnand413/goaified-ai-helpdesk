@@ -11,9 +11,9 @@ from app.tracing import emit
 
 def test_opt_in():
     events = []
-    emit(False, "ollama", "leave", 22, "answered", 1, events.append)
+    emit(False, "sarvam", "leave", 22, "answered", 1, events.append)
     assert not events
-    emit(True, "ollama", "leave", 22, "answered", 1, events.append)
+    emit(True, "sarvam", "leave", 22, "answered", 1, events.append)
     assert len(events) == 1 and set(events[0]) == {
         "id",
         "provider",
@@ -23,14 +23,14 @@ def test_opt_in():
         "tool_calls",
         "stage",
     }
-    emit(True, "ollama", "leave", 22, "answered", 1, lambda e: 1 / 0)
+    emit(True, "sarvam", "leave", 22, "answered", 1, lambda e: 1 / 0)
 
 
 def test_evaluation_only_trace(local_models, tmp_path, monkeypatch):
     from app import tracing
 
     monkeypatch.setenv("HELPDESK_TRACE", "true")
-    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_PROVIDER", "sarvam")
     monkeypatch.delenv("LANGSMITH_API_KEY", raising=False)
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
     for evaluate in [False, True]:
@@ -71,7 +71,7 @@ async def test_hosted_export_failure_is_private_and_does_not_retry(
 ):
     from app import tracing
 
-    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.setenv("LLM_PROVIDER", "sarvam")
     monkeypatch.setenv("LANGSMITH_API_KEY", "test-secret")
     monkeypatch.setattr(tracing, "TRACE_DIR", tmp_path)
     factory = Mock()

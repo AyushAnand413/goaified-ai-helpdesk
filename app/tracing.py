@@ -13,7 +13,6 @@ from uuid import uuid4
 import httpx
 from langsmith import Client
 
-from app.quota import QuotaError
 from app.safety import CREDENTIAL, redact
 
 TRACE_DIR = Path(".local/traces")
@@ -31,7 +30,7 @@ TYPES = {
     "get_my_leave": "tool",
     "create_ticket": "tool",
 }
-MODELS = {"sarvam-105b-conversations", "gemini-3.5-flash-lite", "qwen3:4b"}
+MODELS = {"sarvam-105b-conversations", "gemini-3.5-flash-lite"}
 
 
 def new_run(name, kind, parent=None):
@@ -82,7 +81,7 @@ def reason(value):
         "insufficient_evidence",
         "guard",
         "local",
-        "quota",
+        "rate_limit",
     }:
         root["extra"]["metadata"]["response_path"] = value
 
@@ -100,17 +99,9 @@ def usage(inputs, outputs, total=None):
     }
 
 
-def quota_skip():
-    root = _current.get()
-    run = _model.get()
-    if root and run:
-        root["child_runs"].remove(run)
-        reason("quota")
-
-
 def category(exc):
-    if isinstance(exc, QuotaError):
-        return "quota"
+    if getattr(exc, "code", None) == 429 or getattr(exc, "status_code", None) == 429:
+        return "rate_limit"
     if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
         return "timeout"
     if isinstance(exc, ValueError):
@@ -299,9 +290,7 @@ def emit(
     try:
         event = dict(
             id=events["id"] if events else str(uuid4()),
-            provider=provider
-            if provider in {"ollama", "gemini", "sarvam"}
-            else "unknown",
+            provider=provider if provider in {"gemini", "sarvam"} else "unknown",
             route=route
             if route in {"policy", "mixed", "leave", "support", "guard", "ticket"}
             else "guard",

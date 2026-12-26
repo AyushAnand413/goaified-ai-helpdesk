@@ -18,3 +18,15 @@ volumes
 *.webm
 *.bin
 *.onnx
+eval/
+docs/
+.github/
+README.md
+scripts/evaluate.py
+scripts/calibrate*.py
+scripts/sarvam_chat.py
+tests/test_evaluate.py
+tests/test_challenge.py
+*.key
+*.pem
+*.log

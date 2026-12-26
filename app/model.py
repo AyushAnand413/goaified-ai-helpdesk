@@ -146,10 +146,6 @@ def get_provider(settings: Settings) -> ModelProvider:
         from app.providers.sarvam import Sarvam
 
         return Sarvam(settings)
-    if settings.llm_provider == "gemini":
-        from app.providers.gemini import Gemini
+    from app.providers.gemini import Gemini
 
-        return Gemini(settings)
-    from app.providers.ollama import Ollama
-
-    return Ollama(settings)
+    return Gemini(settings)
